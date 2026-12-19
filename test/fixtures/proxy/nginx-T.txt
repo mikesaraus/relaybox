@@ -1,0 +1,31 @@
+# configuration file /etc/nginx/nginx.conf:
+events {}
+http {
+    upstream relaybox_up { server 127.0.0.1:8080; keepalive 8; }
+    # a comment with server_name fake.example.com;
+    server {
+        listen 443;
+        server_name s3.freedom-portal.com "quoted.example.com" _ *.wild.example.com ~^regex\.example\.com$;
+        location / { proxy_pass http://localhost:8080; proxy_set_header Host $host; }
+    }
+    server {
+        listen 80;
+        server_name .dotted.example.com;
+        location / { proxy_pass http://relaybox_up; }
+    }
+    server {
+        listen 80;
+        server_name other.example.com;
+        location / { proxy_pass http://127.0.0.1:3000/; }
+    }
+    include sites/*.conf;
+}
+
+# configuration file /etc/nginx/sites/a.conf:
+server {
+  server_name included.example.com;
+  location /files/ {
+    proxy_pass http://[::1]:8080/;
+  }
+}
+

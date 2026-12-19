@@ -5,7 +5,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo bash
 #
 # Installs the latest release into /opt/relaybox, signs it in to Telegram, runs it as a systemd service
-# with a nightly backup, and can set up HTTPS (Tailscale, or your own domain with Caddy). Needs Node.js 26
+# with a nightly backup, and can set up HTTPS (Tailscale, or your own domain with Caddy). With a web server
+# or tunnel you set up yourself (Caddy, nginx, Apache, Cloudflare Tunnel), it finds the name it serves Relay
+# Box under and adds it to ALLOWED_HOSTS; an update with no name found asks for it once. Needs Node.js 26
 # or newer, and offers to install it. Update it later with `sudo relaybox-update` (deploy/update.sh). Run
 # this command again to change the settings: each question shows the current value and Enter keeps it; the
 # encryption key, S3 keys, data and Telegram sign-in are kept. Remove it with deploy/uninstall.sh.
@@ -328,6 +330,59 @@ set_env() {
     });
     if (!found) lines.splice(lines.at(-1) === "" ? -1 : lines.length, 0, line);
     fs.writeFileSync(file, lines.join("\n"));' "$DIR/.env" "$1" "$1=$(env_quote "$2")"
+}
+
+# host_list "A, https://B/x": the names in it, lower-case, comma-separated, without scheme, port or path.
+# Fails when one of them is not a host name.
+host_list() {
+  local raw h out=''
+  IFS=',' read -r -a raw <<<"$1"
+  for h in "${raw[@]}"; do
+    h=$(printf '%s' "$h" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    h=${h#*://}; h=${h%%/*}; h=${h%:*}
+    [ -n "$h" ] || continue
+    [[ $h =~ ^[a-z0-9-]+(\.[a-z0-9-]+)*$ ]] || return 1
+    [[ ",$out," == *",$h,"* ]] || out+=${out:+,}$h
+  done
+  printf '%s' "$out"
+}
+
+# The web page answers only to the names it knows (DNS rebinding protection): IP addresses, localhost,
+# Tailscale names, RELAYBOX_DOMAIN and ALLOWED_HOSTS. A web server or tunnel set up by hand (Caddy, nginx,
+# Apache, Cloudflare Tunnel) passes requests on under its own name, so that name goes in ALLOWED_HOSTS:
+# found in its settings, or asked once on an update when none is found. Runs before Relay Box starts.
+allow_web_names() {
+  local found allowed known name new='' answer
+  found=$(node "$DIR/scripts/find-proxy-hosts.js" "$PORT" 2>/dev/null) || true
+  allowed=$(host_list "$(env_get ALLOWED_HOSTS)") || allowed=$(env_get ALLOWED_HOSTS)
+  known=",$(host_list "$(env_get RELAYBOX_DOMAIN)" || true),$allowed,"
+  for name in $found; do [[ $known == *",$name,"* ]] || new+=${new:+,}$name; done
+  if [ -n "$new" ]; then
+    set_env ALLOWED_HOSTS "${allowed:+$allowed,}$new"
+    note "The web page now also answers to ${new//,/, } (found in this server's web server or tunnel settings)."
+    return 0
+  fi
+  # Nothing found. Ask on an update that has no name yet (once: the answer, even none, is saved).
+  [ "$UPDATE" = yes ] || return 0
+  [ "$known" = ',,,' ] || return 0
+  grep -qE '^[[:space:]]*ALLOWED_HOSTS[[:space:]]*=' "$DIR/.env" && return 0
+  detect_public_url
+  [ -z "$PUBLIC_URL" ] || return 0
+  if [ "$HAS_TTY" != yes ]; then
+    warn 'If you open the web page by a domain name (through your own web server or tunnel), Relay Box now'
+    warn "refuses it until you add the name: sudo sh -c \"printf '\\nALLOWED_HOSTS=files.example.com\\n' >> $DIR/.env\""
+    return 0
+  fi
+  note 'Relay Box now answers only to names it knows, so that other websites cannot reach it through your browser.'
+  note 'Do you open the web page by a domain name, through a web server or tunnel you set up yourself?'
+  while true; do
+    ask answer 'Its name, such as files.example.com (several: comma-separated; Enter if none)'
+    if answer=$(host_list "$answer"); then break; fi
+    warn 'That is not a host name. Type just the name, such as files.example.com.'
+  done
+  set_env ALLOWED_HOSTS "$answer"
+  if [ -n "$answer" ]; then note "Saved: the web page answers to ${answer//,/, }."
+  else note "Saved. Add a name later as ALLOWED_HOSTS in $DIR/.env (then: sudo systemctl restart relaybox)."; fi
 }
 
 # The settings questions. A new install gets a new .env with made-up keys. On an existing one each question
@@ -654,8 +709,12 @@ summary() {
   key=$(env_get S3_ACCESS_KEY)
   [ -n "$PUBLIC_URL" ] || detect_public_url
   if [ "$UPDATE" = yes ]; then say "Relay Box is updated to $VERSION."; else say "Relay Box $VERSION is installed."; fi
+  local names
+  names=$(env_get ALLOWED_HOSTS)
   if [ -n "$PUBLIC_URL" ]; then
     note "Web page:     $PUBLIC_URL"
+  elif [ -n "$names" ]; then
+    note "Web page:     ${names//,/, } (through your own web server or tunnel), or http://127.0.0.1:$PORT here"
   else
     note "Web page:     http://127.0.0.1:$PORT, on this server only. From your computer:"
     note "              ssh -L $PORT:127.0.0.1:$PORT <you>@<this server>, then open http://127.0.0.1:$PORT"
@@ -719,6 +778,7 @@ main() {
   chmod 600 "$DIR/.env"
   PORT=$(env_get PORT)
   PORT=${PORT:-8080}
+  allow_web_names
 
   step 'Telegram sign-in'
   if sign_in; then SIGNED=yes; else warn 'Skipped for now.'; fi

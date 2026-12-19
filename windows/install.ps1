@@ -9,6 +9,8 @@
 # Needs Node.js 26 or newer. To update Relay Box later, run windows\update.ps1 (it runs this installer
 # when a newer release is out). Run this again to change the settings: each question shows the current
 # value and Enter keeps it; the encryption key, S3 keys, files and Telegram sign-in are kept.
+# With a web server or tunnel you set up yourself (Caddy, nginx, Apache, Cloudflare Tunnel), it finds the name
+# it serves Relay Box under and adds it to ALLOWED_HOSTS; an existing install with no name found asks once.
 # Everything lives in %LOCALAPPDATA%\RelayBox.
 
 # Where the installer gets Relay Box: the latest release (packages included), checked against its signature
@@ -353,6 +355,55 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
     if ($s.madePassword) { $s.password } else { $null }
   }
 
+  # "A, https://B/x" -> "a,b": lower-case names without scheme, port or path. $null when one is not a host name.
+  function ConvertTo-HostList([string]$text) {
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($raw in "$text".Split(',')) {
+      $h = ($raw -replace '\s', '').ToLower() -replace '^[a-z][a-z0-9+.-]*://', '' -replace '/.*$', '' -replace ':\d+$', ''
+      if (-not $h) { continue }
+      if ($h -notmatch '^[a-z0-9-]+(\.[a-z0-9-]+)*$') { return $null }
+      if (-not $out.Contains($h)) { $out.Add($h) }
+    }
+    $out -join ','
+  }
+
+  # The web page answers only to the names it knows (DNS rebinding protection): IP addresses, localhost,
+  # Tailscale names, RELAYBOX_DOMAIN and ALLOWED_HOSTS. A web server or tunnel set up on this PC (Caddy,
+  # nginx, Apache, Cloudflare Tunnel) passes requests on under its own name, so that name goes in
+  # ALLOWED_HOSTS: found in its settings, or asked once on an existing install when none is found.
+  # Runs before Relay Box starts.
+  function Update-AllowedHosts([string]$node, [string]$path, [int]$port, [bool]$existing) {
+    $cur = Read-EnvFile $path
+    $allowed = ConvertTo-HostList "$($cur['ALLOWED_HOSTS'])"
+    if ($null -eq $allowed) { $allowed = "$($cur['ALLOWED_HOSTS'])" }
+    $domain = ConvertTo-HostList "$($cur['RELAYBOX_DOMAIN'])"
+    $mine = @("$allowed".Split(',') | Where-Object { $_ })
+    $known = @($mine + "$domain".Split(',') | Where-Object { $_ })
+    $r = Invoke-Native $node @((Join-Path $App 'scripts\find-proxy-hosts.js'), "$port")
+    $new = @($r.Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[a-z0-9.-]+$' -and $known -notcontains $_ })
+    if ($r.Code -eq 0 -and $new.Count) {
+      Set-EnvValue $path 'ALLOWED_HOSTS' (($mine + $new) -join ',')
+      Write-Note "The web page now also answers to $($new -join ', ') (found in this PC's web server or tunnel settings)."
+      return
+    }
+    if (-not $existing -or $known.Count -or $cur.ContainsKey('ALLOWED_HOSTS')) { return }
+    if ([Console]::IsInputRedirected) {
+      Write-Warn 'If you open the web page by a domain name (through your own web server or tunnel), Relay Box now'
+      Write-Warn "refuses it until you add the name to $path as: ALLOWED_HOSTS=files.example.com"
+      return
+    }
+    Write-Note 'Relay Box now answers only to names it knows, so that other websites cannot reach it through your browser.'
+    Write-Note 'Do you open the web page by a domain name, through a web server or tunnel you set up yourself?'
+    while ($true) {
+      $names = ConvertTo-HostList (Read-Host '    Its name, such as files.example.com (several: comma-separated; Enter if none)')
+      if ($null -ne $names) { break }
+      Write-Warn 'That is not a host name. Type just the name, such as files.example.com.'
+    }
+    Set-EnvValue $path 'ALLOWED_HOSTS' $names
+    if ($names) { Write-Note "Saved: the web page answers to $($names -replace ',', ', ')." }
+    else { Write-Note "Saved. To add a name later, put it in $path as ALLOWED_HOSTS and run this installer again." }
+  }
+
   # Asks the settings questions for a new install, makes up the rest, and writes the .env file.
   function New-EnvFile([string]$path) {
     $s = Read-Settings @{}
@@ -464,11 +515,14 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
 
     Write-Step 'Settings'
     $madePassword = $null
+    $existing = Test-Path $EnvFile
     if (-not (Test-Path $EnvFile)) { $madePassword = New-EnvFile $EnvFile }
     elseif ($Updating) { Write-Note "Keeping your settings in $EnvFile"; $madePassword = Repair-ShortPassword $EnvFile }
     else { $madePassword = Edit-EnvFile $EnvFile }
     $cfg = Read-EnvFile $EnvFile
     $port = if ($cfg['PORT']) { [int]$cfg['PORT'] } else { 8080 }
+    Update-AllowedHosts $node $EnvFile $port $existing
+    $cfg = Read-EnvFile $EnvFile
 
     if (-not ((Test-Path $Session) -and (Get-Item $Session).Length -gt 0)) {
       Write-Step 'Signing in to Telegram'
@@ -515,6 +569,7 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
     if ($Updating) { Write-Host "Relay Box is updated to $version." -ForegroundColor Green }
     else { Write-Host "Relay Box $version is installed." -ForegroundColor Green }
     Write-Note "Web page:   http://127.0.0.1:$port"
+    if ($cfg['ALLOWED_HOSTS']) { Write-Note "            also $($cfg['ALLOWED_HOSTS'] -replace ',', ', ') (through your own web server or tunnel)" }
     if ($madePassword) { Write-Note "Password:   $madePassword   (write it down; it is also in $EnvFile)" }
     if ($drive) { Write-Note "Drive:      $drive`: in Explorer (Relay Box)" } elseif (-not $Updating -or (Test-Path $driveSettings)) { Write-Warn 'The drive was not added. Run windows\install-drive.ps1 from the app folder to try again.' }
     Write-Note "S3 keys:    in $EnvFile (for other apps that use S3)"

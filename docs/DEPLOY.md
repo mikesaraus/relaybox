@@ -722,8 +722,16 @@ Relay Box. S3 tools and the Windows drive keep working meanwhile.
 
 **The web page says *"Relay Box does not answer to …"*.** To stop other websites from reaching Relay Box
 through your browser, the web page only answers to IP addresses, `localhost`, Tailscale names
-(`*.ts.net`) and `RELAYBOX_DOMAIN`. Add any other name you use (`nas.local`, say) to `ALLOWED_HOSTS` in
-`.env`, comma-separated, and restart Relay Box.
+(`*.ts.net`), `RELAYBOX_DOMAIN` and `ALLOWED_HOSTS`. The installers and updaters add the names that a
+Caddy, nginx, Apache or Cloudflare Tunnel setup on the same machine passes on to Relay Box, so running the
+update (or the install command) again usually fixes it. Otherwise add the name to `ALLOWED_HOSTS` in
+`.env` yourself, comma-separated, and restart Relay Box:
+```sh
+sudo sh -c "printf '\nALLOWED_HOSTS=files.example.com\n' >> /opt/relaybox/.env" && sudo systemctl restart relaybox
+```
+(Docker: add the line to `.env` and run `docker compose up -d`. Windows: add it to
+`%LOCALAPPDATA%\RelayBox\.env` and run the install command again.) S3 tools are not affected: their
+requests are signed, so they work under any name.
 
 **"Too many wrong passwords."** Wait the time it shows. Signing in with the right password resets it.
 

@@ -1,0 +1,27 @@
+{
+	email admin@example.com
+}
+
+s3.freedom-portal.com, www.files.example.org {
+	encode zstd gzip
+	reverse_proxy localhost:8080 {
+		flush_interval -1
+	}
+}
+
+other.example.com {
+	reverse_proxy 127.0.0.1:3000
+}
+
+*.wild.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+
+media.example.net {
+	handle /api/* {
+		reverse_proxy [::1]:8080
+	}
+	handle {
+		file_server
+	}
+}
