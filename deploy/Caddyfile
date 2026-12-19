@@ -1,0 +1,8 @@
+# HTTPS for Relay Box. Caddy gets and renews the certificate itself.
+# Set RELAYBOX_DOMAIN in .env (e.g. files.example.com) and point that domain's DNS at this server.
+{$RELAYBOX_DOMAIN} {
+	reverse_proxy relaybox:8080 {
+		# Stream uploads and downloads as they happen instead of buffering them.
+		flush_interval -1
+	}
+}

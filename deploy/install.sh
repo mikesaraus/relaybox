@@ -1,0 +1,500 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016  # single-quoted JavaScript for node -e is meant to stay unexpanded
+# Relay Box installer for Linux servers (Ubuntu, Debian, and other distributions with systemd).
+#
+#   curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo bash
+#
+# Installs the latest release into /opt/relaybox, signs it in to Telegram, runs it as a systemd service
+# with a nightly backup, and can set up HTTPS (Tailscale, or your own domain with Caddy). Needs Node.js 26
+# or newer, and offers to install it. Update it later with `sudo relaybox-update` (deploy/update.sh), or
+# run the same command again: settings, data and the Telegram sign-in are kept. Remove it with
+# deploy/uninstall.sh.
+#
+# Unattended installs read these instead of asking (pass them as: curl ... | sudo VAR=value bash):
+#   RELAYBOX_TG_API_ID, RELAYBOX_TG_API_HASH, RELAYBOX_WEB_PASSWORD   settings for a new install
+#   RELAYBOX_HTTPS=tailscale|caddy|none   RELAYBOX_DOMAIN=files.example.com   RELAYBOX_LOGIN=no
+#   RELAYBOX_INSTALL_NODE=yes|no   RELAYBOX_DIR=/opt/relaybox   RELAYBOX_SOURCE=<url, .tar.gz or folder>
+set -euo pipefail
+
+RELEASE_URL="https://github.com/mikesaraus/relaybox/releases/latest/download"
+RAW_URL="https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy"
+MIN_NODE=26
+DIR="${RELAYBOX_DIR:-/opt/relaybox}"
+SVC_USER=relaybox
+UNIT_DIR=/etc/systemd/system
+# What a release holds. Everything else in $DIR (.env, data/) belongs to you and is never replaced.
+CODE_ITEMS=(src public scripts windows deploy docs licenses node_modules package.json package-lock.json
+  README.md LICENSE THIRD-PARTY-NOTICES.md .env.example)
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+step() { printf '\n\033[1;36m==>\033[0m %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+warn() { printf '    \033[33m%s\033[0m\n' "$*"; }
+die() { printf '\n\033[31mRelay Box setup stopped: %s\033[0m\n' "$*" >&2; exit 1; }
+
+HAS_TTY=no
+if { : </dev/tty; } 2>/dev/null; then HAS_TTY=yes; fi
+
+# ask VAR "Question" [default] [secret]: reads from the terminal, even when this script is piped in.
+ask() {
+  local __var=$1 prompt=$2 def=${3:-} secret=${4:-} reply=''
+  if [ "$HAS_TTY" != yes ]; then printf -v "$__var" '%s' "$def"; return; fi
+  [ -n "$def" ] && prompt="$prompt [$def]"
+  if [ "$secret" = secret ]; then
+    read -r -s -p "    $prompt: " reply </dev/tty || true
+    printf '\n' >/dev/tty
+  else
+    read -r -p "    $prompt: " reply </dev/tty || true
+  fi
+  printf -v "$__var" '%s' "${reply:-$def}"
+}
+
+# confirm "Question" y|n: the default answer is used when there is no terminal.
+confirm() {
+  local reply
+  if [ "$HAS_TTY" != yes ]; then [ "$2" = y ]; return; fi
+  if [ "$2" = y ]; then ask reply "$1 [Y/n]"; else ask reply "$1 [y/N]"; fi
+  case "${reply:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
+}
+
+node_major() {
+  command -v node >/dev/null 2>&1 || { echo 0; return; }
+  node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0
+}
+
+node_help() {
+  printf '\n\033[31mRelay Box needs Node.js %s or newer.\033[0m\n\n' "$MIN_NODE"
+  printf 'Install it, then run the Relay Box install command again:\n'
+  printf '  Ubuntu, Debian:  curl -fsSL https://deb.nodesource.com/setup_%s.x | sudo bash - && sudo apt-get install -y nodejs\n' "$MIN_NODE"
+  printf '  Fedora, RHEL:    curl -fsSL https://rpm.nodesource.com/setup_%s.x | sudo bash - && sudo dnf install -y nodejs\n' "$MIN_NODE"
+  printf '  Anything else:   https://nodejs.org/en/download\n'
+}
+
+ensure_node() {
+  local major pm='' want=${RELAYBOX_INSTALL_NODE:-}
+  major=$(node_major)
+  if [ "$major" -ge "$MIN_NODE" ]; then note "Node.js $(node -v) found."; return; fi
+  if [ "$major" -eq 0 ]; then warn 'Node.js is not installed.'; else warn "This server has Node.js $(node -v), which is too old."; fi
+  if command -v apt-get >/dev/null 2>&1; then pm=apt; elif command -v dnf >/dev/null 2>&1; then pm=dnf; fi
+  if [ -z "$want" ] && [ -n "$pm" ]; then
+    if confirm "Install Node.js $MIN_NODE now (from NodeSource, the usual source for Node.js on servers)?" y; then want=yes; else want=no; fi
+  fi
+  if [ "$want" != yes ] || [ -z "$pm" ]; then node_help; exit 1; fi
+  command -v curl >/dev/null 2>&1 || { [ "$pm" = apt ] && apt-get install -y curl >/dev/null; }
+  if [ "$pm" = apt ]; then
+    curl -fsSL "https://deb.nodesource.com/setup_${MIN_NODE}.x" | bash - >/dev/null
+    apt-get install -y nodejs >/dev/null
+  else
+    curl -fsSL "https://rpm.nodesource.com/setup_${MIN_NODE}.x" | bash - >/dev/null
+    dnf install -y nodejs >/dev/null
+  fi
+  hash -r
+  [ "$(node_major)" -ge "$MIN_NODE" ] || { node_help; exit 1; }
+  note "Installed Node.js $(node -v)."
+}
+
+# fetch URL FILE, with Node (so curl is not needed once Node is in place).
+fetch() {
+  node -e '
+    const [url, dest] = process.argv.slice(1);
+    fetch(url).then(async (r) => {
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText} for ${url}`);
+      require("node:fs").writeFileSync(dest, Buffer.from(await r.arrayBuffer()));
+    }).catch((e) => { console.error(`    Download failed: ${e.message}`); process.exit(1); });' "$1" "$2"
+}
+
+rand_text() { # rand_text LENGTH ALPHABET
+  node -e '
+    const [n, a] = [Number(process.argv[1]), process.argv[2]];
+    const { randomBytes } = require("node:crypto");
+    let s = "";
+    while (s.length < n) for (const b of randomBytes(64)) if (s.length < n && b < 256 - (256 % a.length)) s += a[b % a.length];
+    console.log(s);' "$1" "$2"
+}
+
+# The folder this script sits in, when it is run from an unpacked release or a copy of the project.
+local_project() {
+  local src=${BASH_SOURCE[0]:-}
+  [ -n "$src" ] && [ -f "$src" ] || return 1
+  local dir
+  dir=$(cd "$(dirname "$src")/.." && pwd)
+  [ -f "$dir/src/main.js" ] && [ -f "$dir/package.json" ] && printf '%s' "$dir"
+}
+
+# Sets SRC_DIR to an unpacked copy of Relay Box.
+get_release() {
+  local spec=${RELAYBOX_SOURCE:-}
+  TMP=$(mktemp -d)
+  trap 'rm -rf "$TMP"' EXIT
+  if [ -z "$spec" ] && spec=$(local_project); then note "Using the copy in $spec"; fi
+  if [ -z "$spec" ]; then
+    note 'Downloading the latest release from GitHub.'
+    fetch "$RELEASE_URL/relaybox.tar.gz" "$TMP/relaybox.tar.gz" || die 'Could not download Relay Box.'
+    if command -v sha256sum >/dev/null 2>&1 && fetch "$RELEASE_URL/SHA256SUMS" "$TMP/SHA256SUMS"; then
+      (cd "$TMP" && grep ' relaybox.tar.gz$' SHA256SUMS | sha256sum -c --quiet -) || die 'The download does not match its checksum. Run the command again.'
+      note 'Checksum verified.'
+    fi
+    spec=$TMP/relaybox.tar.gz
+  elif [[ $spec == http://* || $spec == https://* ]]; then
+    fetch "$spec" "$TMP/relaybox.tar.gz" || die "Could not download $spec"
+    spec=$TMP/relaybox.tar.gz
+  fi
+  if [ -d "$spec" ]; then
+    SRC_DIR=$(cd "$spec" && pwd)
+  else
+    [ -f "$spec" ] || die "Not found: $spec"
+    mkdir "$TMP/unpacked"
+    tar -xzf "$spec" -C "$TMP/unpacked" || die "Could not unpack $spec"
+    SRC_DIR=$(find "$TMP/unpacked" -maxdepth 3 -path '*/src/main.js' -print -quit)
+    SRC_DIR=${SRC_DIR%/src/main.js}
+  fi
+  [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/src/main.js" ] || die "That is not a Relay Box release: $spec"
+  VERSION=$(node -p "require(process.argv[1]).version" "$SRC_DIR/package.json")
+}
+
+install_files() {
+  local item from_source=no
+  if [ "$(cd "$SRC_DIR" && pwd -P)" = "$(mkdir -p "$DIR" && cd "$DIR" && pwd -P)" ]; then
+    note 'Reusing the files already in place.'
+    return
+  fi
+  # A copy of the source (it has a lockfile) gets its packages from npm; a release brings them along.
+  [ -f "$SRC_DIR/package-lock.json" ] && from_source=yes
+  mkdir -p "$DIR"
+  for item in "${CODE_ITEMS[@]}"; do
+    rm -rf "${DIR:?}/$item"
+    [ -e "$SRC_DIR/$item" ] || continue
+    [ "$item" = node_modules ] && [ "$from_source" = yes ] && continue
+    cp -R "$SRC_DIR/$item" "$DIR/$item"
+  done
+  if [ "$from_source" = yes ]; then
+    note 'Installing packages with npm.'
+    (cd "$DIR" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error) || die 'npm could not install the packages.'
+  fi
+  chown -R root:root "${CODE_ITEMS[@]/#/$DIR/}" 2>/dev/null || true
+  chmod -R go-w "$DIR"
+  chmod 755 "$DIR"
+}
+
+ensure_user() {
+  if ! id -u "$SVC_USER" >/dev/null 2>&1; then
+    useradd --system --home-dir "$DIR" --no-create-home --shell "$(command -v nologin || echo /bin/false)" "$SVC_USER"
+    note "Created the system user \"$SVC_USER\" that Relay Box runs as."
+  fi
+  mkdir -p "$DIR/data"
+  chown -R "$SVC_USER:$SVC_USER" "$DIR/data"
+  chmod 700 "$DIR/data"
+}
+
+env_get() { # env_get KEY: value from .env, quotes removed
+  local line
+  line=$(grep -E "^[[:space:]]*$1[[:space:]]*=" "$DIR/.env" 2>/dev/null | tail -1) || true
+  line=${line#*=}
+  line=${line#"${line%%[![:space:]]*}"}
+  line=${line%"${line##*[![:space:]]}"}
+  if [ ${#line} -ge 2 ]; then
+    case "${line:0:1}${line: -1}" in "''" | '""' | '``') line=${line:1:${#line}-2} ;; esac
+  fi
+  printf '%s' "$line"
+}
+
+env_quote() { # quote a value with a quote character it does not contain (single quotes are taken literally)
+  local v=$1
+  if [[ $v =~ ^[A-Za-z0-9_.@:/+=-]*$ ]]; then printf '%s' "$v"
+  elif [[ $v != *"'"* ]]; then printf "'%s'" "$v"
+  elif [[ $v != *'"'* ]]; then printf '"%s"' "$v"
+  elif [[ $v != *'`'* ]]; then printf '`%s`' "$v"
+  else die "That password uses all three quote characters (' \" \`). Leave one of them out."
+  fi
+}
+
+free_port() {
+  local p
+  for p in $(seq 8080 8099); do
+    if node -e 'const s = require("node:net").createServer().once("error", () => process.exit(1)).listen(Number(process.argv[1]), "127.0.0.1", () => s.close())' "$p" 2>/dev/null; then
+      echo "$p"; return
+    fi
+  done
+  echo 8080
+}
+
+write_env() {
+  local api_id=${RELAYBOX_TG_API_ID:-} api_hash=${RELAYBOX_TG_API_HASH:-} pw=${RELAYBOX_WEB_PASSWORD:-} port
+  note 'Relay Box needs your Telegram API keys. Get them once at https://my.telegram.org'
+  note '(sign in, then "API development tools"). They stay on this server.'
+  while ! [[ $api_id =~ ^[0-9]+$ ]]; do
+    [ "$HAS_TTY" = yes ] || die 'Set RELAYBOX_TG_API_ID (there is no terminal to ask in).'
+    ask api_id 'api_id'
+  done
+  while ! [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]]; do
+    [ "$HAS_TTY" = yes ] || die 'Set RELAYBOX_TG_API_HASH to the 32-character api_hash.'
+    ask api_hash 'api_hash (hidden as you type)' '' secret
+    [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]] || warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.'
+  done
+  if [ -z "$pw" ] && [ "$HAS_TTY" = yes ]; then
+    printf '\n'
+    note 'Choose a password for the Relay Box web page.'
+    ask pw 'Password (leave empty to have a long one made up for you)' '' secret
+  fi
+  if [ -z "$pw" ]; then pw=$(rand_text 24 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'); MADE_PASSWORD=$pw; fi
+  port=$(free_port)
+  (
+    umask 077
+    {
+      echo '# Relay Box settings. See .env.example for every option.'
+      echo '# KEEP A COPY OF THIS FILE SOMEWHERE SAFE. Without ENCRYPTION_KEY your files in Telegram cannot be read.'
+      echo "TG_API_ID=$api_id"
+      echo "TG_API_HASH=$api_hash"
+      echo "S3_ACCESS_KEY=$(rand_text 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')"
+      echo "S3_SECRET_KEY=$(rand_text 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')"
+      echo "ENCRYPTION_KEY=$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+      echo "WEB_PASSWORD=$(env_quote "$pw")"
+      echo "PORT=$port"
+    } >"$DIR/.env"
+  )
+  chown "$SVC_USER:$SVC_USER" "$DIR/.env"
+  chmod 600 "$DIR/.env"
+  note "Saved in $DIR/.env (readable only by Relay Box and root)."
+}
+
+signed_in() { [ -s "$DIR/data/session.txt" ]; }
+
+sign_in() {
+  if signed_in; then note 'Already signed in.'; return 0; fi
+  if [ "${RELAYBOX_LOGIN:-}" = no ] || [ "$HAS_TTY" != yes ]; then return 1; fi
+  note 'Telegram sends a code to your Telegram app. Relay Box keeps your files in a private channel it creates.'
+  (cd "$DIR" && runuser -u "$SVC_USER" -- node scripts/login.js) </dev/tty || return 1
+  signed_in
+}
+
+install_service() {
+  local node_bin
+  node_bin=$(command -v node)
+  sed -e "s#/opt/relaybox#$DIR#g" -e "s#^ExecStart=/usr/bin/env node #ExecStart=$node_bin #" \
+    "$DIR/deploy/relaybox.service" >"$UNIT_DIR/relaybox.service"
+  cat >"$UNIT_DIR/relaybox-backup.service" <<EOF
+[Unit]
+Description=Relay Box: back up the file index (data/backups, keeps the newest 14)
+
+[Service]
+Type=oneshot
+User=$SVC_USER
+WorkingDirectory=$DIR
+ExecStart=$node_bin $DIR/scripts/backup.js
+EOF
+  cat >"$UNIT_DIR/relaybox-backup.timer" <<EOF
+[Unit]
+Description=Relay Box nightly backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable relaybox >/dev/null 2>&1
+  systemctl enable --now relaybox-backup.timer >/dev/null 2>&1
+  # The update command: sudo relaybox-update
+  if [ -f "$DIR/deploy/update.sh" ]; then
+    chmod 755 "$DIR/deploy/update.sh"
+    ln -sfn "$DIR/deploy/update.sh" /usr/local/bin/relaybox-update
+  fi
+}
+
+wait_for_server() {
+  node -e '
+    const url = process.argv[1];
+    const until = Date.now() + 40000;
+    const tryOnce = () => fetch(url).then(() => process.exit(0), () => Date.now() > until ? process.exit(1) : setTimeout(tryOnce, 700));
+    tryOnce();' "http://127.0.0.1:$PORT/"
+}
+
+detect_public_url() {
+  local domain name
+  if [ -f /etc/caddy/relaybox.caddy ]; then
+    domain=$(awk 'NR==1 {print $1}' /etc/caddy/relaybox.caddy)
+    [ -n "$domain" ] && PUBLIC_URL="https://$domain" && return
+  fi
+  if command -v tailscale >/dev/null 2>&1 && grep -q ":$PORT" <<<"$(tailscale serve status 2>/dev/null)"; then
+    name=$(tailscale status --json 2>/dev/null | node -e 'let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => { try { console.log(JSON.parse(s).Self.DNSName.replace(/\.$/, "")); } catch {} });')
+    [ -n "$name" ] && PUBLIC_URL="https://$name"
+  fi
+}
+
+setup_tailscale() {
+  if ! command -v tailscale >/dev/null 2>&1; then
+    note 'Installing Tailscale.'
+    command -v curl >/dev/null 2>&1 || die 'curl is needed to install Tailscale.'
+    curl -fsSL https://tailscale.com/install.sh | sh >/dev/null
+  fi
+  if ! tailscale status >/dev/null 2>&1; then
+    if [ "$HAS_TTY" != yes ]; then warn "Finish with: sudo tailscale up && sudo tailscale serve --bg $PORT"; return; fi
+    note 'Open the link below and sign in to add this server to your Tailscale network.'
+    tailscale up </dev/tty
+  fi
+  note 'Turning on HTTPS for Relay Box in your Tailscale network (it may ask you to enable HTTPS once, with a link).'
+  tailscale serve --bg "$PORT" </dev/tty >/dev/null || warn "Tailscale did not finish. Run: sudo tailscale serve --bg $PORT"
+  detect_public_url
+}
+
+install_caddy() {
+  command -v apt-get >/dev/null 2>&1 || die 'Install Caddy (https://caddyserver.com/docs/install), then run this again.'
+  note 'Installing Caddy.'
+  apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg >/dev/null
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' >/etc/apt/sources.list.d/caddy-stable.list
+  apt-get update >/dev/null
+  apt-get install -y caddy >/dev/null
+}
+
+setup_caddy() {
+  local domain=${RELAYBOX_DOMAIN:-} ip mine cf=/etc/caddy/Caddyfile
+  while [ -z "$domain" ]; do
+    [ "$HAS_TTY" = yes ] || die 'Set RELAYBOX_DOMAIN to your domain.'
+    ask domain 'Your domain for Relay Box (for example files.example.com)'
+  done
+  domain=${domain#*://}
+  domain=${domain%%/*}
+  ip=$(getent ahostsv4 "$domain" 2>/dev/null | awk 'NR==1 {print $1}') || true
+  mine=$(hostname -I 2>/dev/null || true)
+  if [ -z "$ip" ]; then
+    warn "$domain does not resolve yet. Add an A record pointing to this server; Caddy retries until it works."
+  elif [[ " $mine " != *" $ip "* ]]; then
+    warn "$domain points to $ip, which is not one of this server's addresses ($mine). Check the A record if HTTPS does not start."
+  fi
+  command -v caddy >/dev/null 2>&1 || install_caddy
+  mkdir -p /etc/caddy
+  cat >/etc/caddy/relaybox.caddy <<EOF
+$domain {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:$PORT {
+		flush_interval -1
+	}
+}
+EOF
+  if ! grep -qsx 'import /etc/caddy/relaybox.caddy' "$cf"; then
+    if [ ! -s "$cf" ] || grep -q 'The Caddyfile is an easy way to configure your Caddy web server' "$cf"; then
+      [ -s "$cf" ] && cp "$cf" "$cf.before-relaybox"
+      echo 'import /etc/caddy/relaybox.caddy' >"$cf"
+    else
+      printf '\nimport /etc/caddy/relaybox.caddy\n' >>"$cf"
+    fi
+  fi
+  caddy validate --config "$cf" --adapter caddyfile >/dev/null 2>&1 || die "Caddy does not accept $cf. Check it with: caddy validate --config $cf"
+  if command -v ufw >/dev/null 2>&1 && grep -q 'Status: active' <<<"$(ufw status 2>/dev/null)"; then
+    ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw allow 443/udp >/dev/null
+    note 'Opened ports 80 and 443 in the firewall.'
+  fi
+  systemctl enable caddy >/dev/null 2>&1 || true
+  systemctl reload caddy 2>/dev/null || systemctl restart caddy
+  grep -q '^RELAYBOX_DOMAIN=' "$DIR/.env" || echo "RELAYBOX_DOMAIN=$domain" >>"$DIR/.env"
+  PUBLIC_URL="https://$domain"
+  note "Caddy is getting an HTTPS certificate for $domain (usually under a minute)."
+}
+
+setup_https() {
+  local choice=${RELAYBOX_HTTPS:-} pick
+  if [ -z "$choice" ]; then
+    detect_public_url
+    # Ask only while no HTTPS is set up (so updates do not ask again).
+    [ -z "$PUBLIC_URL" ] && [ "$HAS_TTY" = yes ] || return 0
+    step 'HTTPS'
+    note 'How will you reach Relay Box?'
+    note '  1) Privately, from your own devices, with Tailscale (recommended)'
+    note '  2) Publicly, on your own domain, with Caddy'
+    note '  3) Not now (only from this server; set it up later)'
+    ask pick 'Choose 1, 2 or 3' 1
+    case $pick in 1) choice=tailscale ;; 2) choice=caddy ;; *) choice=none ;; esac
+  fi
+  case $choice in
+    tailscale) step 'Setting up Tailscale'; setup_tailscale ;;
+    caddy) step 'Setting up HTTPS on your domain'; setup_caddy ;;
+    none) ;;
+    *) warn "Unknown RELAYBOX_HTTPS value \"$choice\" (use tailscale, caddy or none)." ;;
+  esac
+}
+
+summary() {
+  local key secret_hint="sudo grep S3_SECRET_KEY $DIR/.env"
+  key=$(env_get S3_ACCESS_KEY)
+  [ -n "$PUBLIC_URL" ] || detect_public_url
+  if [ "$UPDATE" = yes ]; then say "Relay Box is updated to $VERSION."; else say "Relay Box $VERSION is installed."; fi
+  if [ -n "$PUBLIC_URL" ]; then
+    note "Web page:     $PUBLIC_URL"
+  else
+    note "Web page:     http://127.0.0.1:$PORT, on this server only. From your computer:"
+    note "              ssh -L $PORT:127.0.0.1:$PORT <you>@<this server>, then open http://127.0.0.1:$PORT"
+    note "              For HTTPS, run the install command again and choose Tailscale or your domain."
+  fi
+  [ -n "${MADE_PASSWORD:-}" ] && note "Password:     $MADE_PASSWORD   (write it down; it is also in $DIR/.env)"
+  note "S3 endpoint:  ${PUBLIC_URL:-http://127.0.0.1:$PORT}   (path-style, any region)"
+  note "Access key:   $key"
+  note "Secret key:   $secret_hint"
+  note "Backups:      nightly at 03:00 into $DIR/data/backups"
+  if [ "$SIGNED" != yes ]; then
+    printf '\n'
+    warn 'Relay Box is not signed in to Telegram yet, so it is not running. Sign in, then start it:'
+    warn "  cd $DIR && sudo runuser -u $SVC_USER -- node scripts/login.js && sudo systemctl start relaybox"
+  fi
+  printf '\n'
+  warn "Back up $DIR/.env and $DIR/data. Without them your files in Telegram cannot be read."
+  note 'Logs: journalctl -u relaybox -f    Status: systemctl status relaybox'
+  note "Update: sudo relaybox-update    Remove: curl -fsSL $RAW_URL/uninstall.sh | sudo bash"
+}
+
+main() {
+  [ "$(id -u)" -eq 0 ] || die "Run it as root: curl -fsSL $RAW_URL/install.sh | sudo bash"
+  [ "$(uname -s)" = Linux ] || die 'This installer is for Linux servers. On Windows use windows/install.ps1; elsewhere see the README.'
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || die 'This installer needs systemd. See "Deploy to your VPS" in the README for other ways.'
+  say 'Relay Box installer'
+  FRESH=yes
+  [ -f "$DIR/.env" ] && FRESH=no
+  UPDATE=no
+  [ -f "$DIR/src/main.js" ] && UPDATE=yes
+  PUBLIC_URL=''
+  SIGNED=no
+  if [ "$FRESH" = yes ] && [ "$UPDATE" = no ] && [ "$HAS_TTY" = yes ]; then
+    note "Already use Relay Box on another computer? Stop here (Ctrl+C), copy its .env and data folder"
+    note "to $DIR on this server, and run this again: your files and Telegram sign-in come along."
+  fi
+
+  step 'Checking Node.js'
+  ensure_node
+
+  step 'Getting Relay Box'
+  get_release
+  systemctl stop relaybox 2>/dev/null || true
+  install_files
+  ensure_user
+  note "Relay Box $VERSION is in $DIR"
+
+  step 'Settings'
+  if [ "$FRESH" = yes ]; then write_env; else note "Keeping your settings in $DIR/.env"; fi
+  chown "$SVC_USER:$SVC_USER" "$DIR/.env"
+  chmod 600 "$DIR/.env"
+  PORT=$(env_get PORT)
+  PORT=${PORT:-8080}
+
+  step 'Telegram sign-in'
+  if sign_in; then SIGNED=yes; else warn 'Skipped for now.'; fi
+
+  step 'Starting Relay Box'
+  install_service
+  if [ "$SIGNED" = yes ]; then
+    systemctl restart relaybox
+    if wait_for_server; then
+      note "Running on 127.0.0.1:$PORT, and it starts by itself after a reboot."
+    else
+      journalctl -u relaybox -n 20 --no-pager 2>/dev/null | sed 's/^/    /' || true
+      die "Relay Box did not start. See the log above (journalctl -u relaybox)."
+    fi
+  fi
+
+  setup_https
+  summary
+}
+
+main "$@"

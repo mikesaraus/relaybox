@@ -1,0 +1,30 @@
+import { readFile } from 'node:fs/promises';
+
+/** In-memory stand-in for Telegram that implements the ChunkBackend interface. */
+export class MemoryBackend {
+  constructor() {
+    this.messages = new Map();
+    this.nextId = 1;
+    this.uploadCount = 0;
+    this.failOnUpload = null; // throw on the Nth upload (1-based)
+  }
+
+  async uploadChunk(filePath, caption) {
+    this.uploadCount++;
+    if (this.failOnUpload === this.uploadCount) throw new Error('simulated Telegram failure');
+    const data = await readFile(filePath);
+    const id = this.nextId++;
+    this.messages.set(id, { data, caption });
+    return id;
+  }
+
+  async *downloadChunk(messageId, start, end) {
+    const m = this.messages.get(messageId);
+    if (!m) throw new Error(`message ${messageId} not found`);
+    for (let i = start; i < end; i += 40000) yield m.data.subarray(i, Math.min(end, i + 40000));
+  }
+
+  async deleteChunks(ids) {
+    for (const id of ids) this.messages.delete(id);
+  }
+}

@@ -1,0 +1,480 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { once } from 'node:events';
+import { Errors, S3Error } from './errors.js';
+import { createEncryptStream, decryptRange, deriveKey, newSalt } from './crypto.js';
+
+const BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const CAPTION_MAX = 1024;
+
+/**
+ * The storage layer shared by the S3 API and the web UI. Object bytes live in a ChunkBackend
+ * (Telegram), encrypted per chunk; everything else lives in SQLite.
+ */
+export class Storage {
+  constructor({ db, backend, masterKey, tmpDir, chunkSize, log = console }) {
+    this.db = db;
+    this.backend = backend;
+    this.masterKey = masterKey;
+    this.tmpDir = tmpDir;
+    this.chunkSize = chunkSize;
+    this.log = log;
+  }
+
+  // ---------- buckets ----------
+
+  listBuckets() {
+    return this.db.listBuckets().map((b) => ({ name: b.name, createdAt: new Date(b.created_at) }));
+  }
+
+  bucketStats() {
+    return this.db.bucketStats().map((b) => ({ name: b.name, createdAt: new Date(b.created_at), objects: b.objects, bytes: b.bytes }));
+  }
+
+  createBucket(name) {
+    if (typeof name !== 'string' || !BUCKET_RE.test(name) || name.includes('..') || /^\d+\.\d+\.\d+\.\d+$/.test(name)) {
+      throw Errors.InvalidBucketName(`"${name}" is not a valid bucket name. Use 3-63 lowercase letters, numbers, dots or hyphens.`);
+    }
+    if (!this.db.insertBucket(name, Date.now())) throw Errors.BucketAlreadyOwnedByYou();
+  }
+
+  headBucket(name) {
+    const b = this.db.getBucket(name);
+    if (!b) throw Errors.NoSuchBucket(`Bucket "${name}" does not exist.`);
+    return { name: b.name, createdAt: new Date(b.created_at) };
+  }
+
+  deleteBucket(name) {
+    this.headBucket(name);
+    if (!this.db.bucketIsEmpty(name)) throw Errors.BucketNotEmpty();
+    this.db.deleteBucket(name);
+  }
+
+  // ---------- objects ----------
+
+  async putObject(bucket, key, stream, { contentType, meta = {} } = {}) {
+    this.headBucket(bucket);
+    checkKey(key);
+    const ing = await this.ingest(stream, { b: bucket, k: key, u: randomUUID(), p: 1 });
+    const etag = ing.md5.toString('hex');
+    const old = await this.commit(ing, () => {
+      const chunkIds = ing.chunks.map((c) => this.db.insertChunk(c));
+      return this.db.putObjectRow({
+        bucket, key, size: ing.size, etag, contentType: contentType || 'application/octet-stream', meta, chunkIds, now: Date.now(),
+      });
+    });
+    await this.collect(old);
+    return { etag, size: ing.size };
+  }
+
+  headObject(bucket, key) {
+    this.headBucket(bucket);
+    const row = this.db.getObject(bucket, key);
+    if (!row) throw Errors.NoSuchKey(`"${key}" does not exist in bucket "${bucket}".`);
+    return toInfo(row);
+  }
+
+  /** @param range {{start:number,end:number}} end exclusive */
+  async getObject(bucket, key, range) {
+    const info = this.headObject(bucket, key);
+    let start = 0;
+    let end = info.size;
+    if (range) {
+      if (range.start >= info.size || range.start < 0) throw Errors.InvalidRange();
+      start = range.start;
+      end = Math.min(range.end, info.size);
+    }
+    const chunks = this.db.objectChunks(info.id);
+    return { info, start, end, stream: Readable.from(this.readChunks(chunks, start, end)) };
+  }
+
+  async *readChunks(chunks, start, end) {
+    let offset = 0;
+    for (const c of chunks) {
+      const cStart = offset;
+      const cEnd = offset + c.size;
+      offset = cEnd;
+      if (cEnd <= start) continue;
+      if (cStart >= end) break;
+      const key = deriveKey(this.masterKey, c.salt);
+      const fetch = (a, b) => this.backend.downloadChunk(c.message_id, a, b);
+      yield* decryptRange(key, c.size, fetch, Math.max(start - cStart, 0), Math.min(end, cEnd) - cStart);
+    }
+  }
+
+  async deleteObject(bucket, key) {
+    this.headBucket(bucket);
+    const old = this.db.transaction(() => this.db.deleteObjectRow(bucket, key));
+    await this.collect(old);
+  }
+
+  async copyObject(srcBucket, srcKey, dstBucket, dstKey, { meta, contentType } = {}) {
+    const src = this.headObject(srcBucket, srcKey);
+    this.headBucket(dstBucket);
+    checkKey(dstKey);
+    const now = Date.now();
+    const old = this.db.transaction(() => {
+      const chunkIds = this.db.objectChunks(src.id).map((c) => c.id);
+      return this.db.putObjectRow({
+        bucket: dstBucket, key: dstKey, size: src.size, etag: src.etag,
+        contentType: contentType || src.contentType, meta: meta || src.meta, chunkIds, now,
+      });
+    });
+    await this.collect(old);
+    return { etag: src.etag, lastModified: new Date(now) };
+  }
+
+  listObjects(bucket, { prefix = '', delimiter = '', after = '', maxKeys = 1000 } = {}) {
+    this.headBucket(bucket);
+    const contents = [];
+    const commonPrefixes = [];
+    let isTruncated = false;
+    let next = null;
+    let lastPrefix = null;
+    const full = () => contents.length + commonPrefixes.length >= maxKeys;
+
+    for (const row of this.db.iterateObjects(bucket, prefix, after)) {
+      let cp = null;
+      if (delimiter) {
+        const i = row.key.indexOf(delimiter, prefix.length);
+        if (i >= 0) cp = row.key.slice(0, i + delimiter.length);
+      }
+      if (cp !== null && (cp === lastPrefix || cp === after)) continue;
+      if (full()) { isTruncated = true; break; }
+      if (cp !== null) {
+        commonPrefixes.push(cp);
+        lastPrefix = cp;
+        next = cp;
+      } else {
+        contents.push(toInfo(row));
+        next = row.key;
+      }
+    }
+    return { contents, commonPrefixes, isTruncated, next: isTruncated ? next : null };
+  }
+
+  // ---------- multipart uploads ----------
+
+  createMultipartUpload(bucket, key, { contentType, meta = {} } = {}) {
+    this.headBucket(bucket);
+    checkKey(key);
+    const uploadId = randomUUID();
+    this.db.insertUpload({ uploadId, bucket, key, contentType: contentType || 'application/octet-stream', meta, now: Date.now() });
+    return uploadId;
+  }
+
+  getUpload(uploadId) {
+    const u = this.db.getUpload(uploadId);
+    if (!u) throw Errors.NoSuchUpload();
+    return { uploadId: u.upload_id, bucket: u.bucket, key: u.key, initiated: new Date(u.created_at) };
+  }
+
+  async uploadPart(uploadId, partNumber, stream) {
+    const u = this.getUpload(uploadId);
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+      throw Errors.InvalidArgument('Part number must be an integer between 1 and 10000.');
+    }
+    const ing = await this.ingest(stream, { b: u.bucket, k: u.key, u: uploadId, p: partNumber });
+    const etag = ing.md5.toString('hex');
+    const old = await this.commit(ing, () => {
+      if (!this.db.getUpload(uploadId)) throw Errors.NoSuchUpload();
+      const chunkIds = ing.chunks.map((c) => this.db.insertChunk(c));
+      return this.db.putPartRow({ uploadId, partNumber, size: ing.size, etag, chunkIds, now: Date.now() });
+    });
+    await this.collect(old);
+    return { etag };
+  }
+
+  listParts(uploadId) {
+    this.getUpload(uploadId);
+    return this.db.listParts(uploadId).map((p) => ({
+      partNumber: p.part_number, size: p.size, etag: p.etag, lastModified: new Date(p.created_at),
+    }));
+  }
+
+  listUploads(bucket) {
+    this.headBucket(bucket);
+    return this.db.listUploads(bucket).map((u) => ({ uploadId: u.upload_id, key: u.key, initiated: new Date(u.created_at) }));
+  }
+
+  async abortMultipartUpload(uploadId) {
+    this.getUpload(uploadId);
+    const ids = this.db.transaction(() => this.db.deleteUpload(uploadId));
+    await this.collect(ids);
+  }
+
+  async completeMultipartUpload(uploadId, parts) {
+    const u = this.db.getUpload(uploadId);
+    if (!u) throw Errors.NoSuchUpload();
+    if (!parts.length) throw Errors.InvalidPart('You must specify at least one part.');
+    for (let i = 1; i < parts.length; i++) {
+      if (parts[i].partNumber <= parts[i - 1].partNumber) throw Errors.InvalidPartOrder();
+    }
+    const stored = new Map(this.db.listParts(uploadId).map((p) => [p.part_number, p]));
+    const chosen = parts.map(({ partNumber, etag }) => {
+      const p = stored.get(partNumber);
+      if (!p || p.etag !== String(etag).replace(/"/g, '')) throw Errors.InvalidPart(`Part ${partNumber} was not found or its ETag does not match.`);
+      return p;
+    });
+    const size = chosen.reduce((n, p) => n + p.size, 0);
+    const etag = createHash('md5').update(Buffer.concat(chosen.map((p) => Buffer.from(p.etag, 'hex')))).digest('hex') + `-${chosen.length}`;
+
+    const garbage = this.db.transaction(() => {
+      const chunkIds = chosen.flatMap((p) => this.db.partChunkIds(uploadId, p.part_number));
+      const old = this.db.putObjectRow({
+        bucket: u.bucket, key: u.key, size, etag, contentType: u.content_type,
+        meta: JSON.parse(u.meta_json), chunkIds, now: Date.now(),
+      });
+      return [...old, ...this.db.deleteUpload(uploadId)];
+    });
+    await this.collect(garbage);
+    return { bucket: u.bucket, key: u.key, etag, size };
+  }
+
+  // ---------- folder operations (web UI) ----------
+
+  /** Rename one key, or every key under a folder prefix ending in "/". Database-only. */
+  async renamePrefix(bucket, from, to, { overwrite = true } = {}) {
+    this.headBucket(bucket);
+    if (from === to) return;
+    const plan = this.planRename(bucket, from, to);
+    if (!overwrite && plan.conflict) {
+      throw new S3Error('TargetExists', 409, plan.isFolder && plan.conflict === plan.to
+        ? `A folder named "${plan.to.slice(0, -1).split('/').pop()}" already exists.`
+        : `"${plan.conflict}" already exists.`);
+    }
+    await this.applyRename(bucket, plan);
+  }
+
+  /**
+   * Work out a rename without changing anything. `conflict` is what it would replace: the target folder
+   * itself when it already exists (renaming onto it merges the two), or the first file it would overwrite.
+   */
+  planRename(bucket, from, to, toBucket = bucket) {
+    const isFolder = from.endsWith('/');
+    if (isFolder && !to.endsWith('/')) to += '/';
+    if (isFolder && toBucket === bucket && to.startsWith(from)) throw Errors.InvalidArgument('A folder cannot be moved into itself.');
+    const rows = isFolder ? [...this.db.iterateObjects(bucket, from, '')] : [this.db.getObject(bucket, from)].filter(Boolean);
+    if (!rows.length) throw Errors.NoSuchKey(`"${from}" does not exist.`);
+    const moves = rows.map((r) => ({ id: r.id, newKey: to + r.key.slice(from.length) }));
+    for (const m of moves) checkKey(m.newKey);
+    let conflict = null;
+    if (isFolder && !this.db.iterateObjects(toBucket, to, '').next().done) conflict = to;
+    else conflict = moves.find((m) => this.db.getObject(toBucket, m.newKey))?.newKey ?? null;
+    return { from, to, toBucket, isFolder, moves, conflict };
+  }
+
+  async applyRename(bucket, { moves, toBucket = bucket }) {
+    const now = Date.now();
+    const garbage = this.db.transaction(() => {
+      // Two phases, so keys inside the moved set never collide with each other.
+      for (const m of moves) this.db.renameObjectRow(m.id, `\u0000moving:${m.id}`, now);
+      const old = [];
+      for (const m of moves) {
+        old.push(...this.db.deleteObjectRow(toBucket, m.newKey));
+        this.db.renameObjectRow(m.id, m.newKey, now, toBucket === bucket ? null : toBucket);
+      }
+      return old;
+    });
+    await this.collect(garbage);
+  }
+
+  /**
+   * Move files and folders into `dest` (a folder prefix, '' for the root) of `toBucket` (default: the same
+   * bucket), keeping their names. Database-only, so moving between buckets re-uploads nothing.
+   * Every item is checked first: a missing item, a folder moved into itself, or (unless overwrite) any
+   * name already taken in `dest` stops the whole move before anything changes. Returns how many moved.
+   */
+  async moveItems(bucket, keys, dest, { overwrite = false, toBucket = bucket } = {}) {
+    this.headBucket(bucket);
+    this.headBucket(toBucket);
+    if (dest && !dest.endsWith('/')) dest += '/';
+    const plans = [];
+    const targets = new Map();
+    for (const key of withoutNested(keys)) {
+      const to = dest + key.slice(key.lastIndexOf('/', key.length - 2) + 1);
+      if (to === key && toBucket === bucket) continue; // already there
+      if (targets.has(to)) throw Errors.InvalidArgument(`Two of the selected items are both named "${to.slice(dest.length)}".`);
+      targets.set(to, key);
+      plans.push(this.planRename(bucket, key, to, toBucket));
+    }
+    if (!overwrite) {
+      const conflicts = plans.filter((p) => p.conflict).map((p) => p.from);
+      if (conflicts.length) {
+        const err = new S3Error('TargetExists', 409, `${conflicts.length} of the items already exist in the destination.`);
+        err.conflicts = conflicts;
+        throw err;
+      }
+    }
+    for (const plan of plans) await this.applyRename(bucket, plan);
+    return plans.length;
+  }
+
+  /** Delete files and folders (with everything inside them). Returns how many items were deleted. */
+  async deleteItems(bucket, keys) {
+    this.headBucket(bucket);
+    const items = withoutNested(keys);
+    for (const key of items) {
+      if (key.endsWith('/')) await this.deletePrefix(bucket, key);
+      else await this.deleteObject(bucket, key);
+    }
+    return items.length;
+  }
+
+  /** Delete every key starting with prefix (a folder and its contents). */
+  async deletePrefix(bucket, prefix) {
+    this.headBucket(bucket);
+    if (!prefix) throw Errors.InvalidArgument('A folder prefix is required.');
+    const keys = [...this.db.iterateObjects(bucket, prefix, '')].map((r) => r.key);
+    const garbage = this.db.transaction(() => keys.flatMap((k) => this.db.deleteObjectRow(bucket, k)));
+    await this.collect(garbage);
+  }
+
+  // ---------- internals ----------
+
+  /** Run a DB commit for freshly uploaded chunks; if it fails, delete those chunks from Telegram. */
+  async commit(ing, fn) {
+    try {
+      return this.db.transaction(fn);
+    } catch (err) {
+      await this.backend.deleteChunks(ing.chunks.map((c) => c.messageId)).catch((e) => this.log.warn?.('cleanup failed', e));
+      throw err;
+    }
+  }
+
+  /** Delete chunks nobody references any more, in the DB and in Telegram. */
+  async collect(chunkIds) {
+    if (!chunkIds.length) return;
+    const messageIds = this.db.transaction(() => this.db.collectChunks(chunkIds));
+    if (!messageIds.length) return;
+    try {
+      await this.backend.deleteChunks(messageIds);
+    } catch (err) {
+      this.log.warn?.(`Could not delete Telegram messages ${messageIds.join(',')}: ${err.message}`);
+    }
+  }
+
+  /**
+   * Stream a body into encrypted temp files of at most chunkSize plaintext bytes and upload each one.
+   * At most one upload runs while the next chunk is being received. On any failure every uploaded
+   * chunk and temp file is removed before the error is rethrown.
+   */
+  async ingest(stream, caption) {
+    const chunks = [];
+    const md5 = createHash('md5');
+    const tmpPaths = new Set();
+    let size = 0;
+    let cur = null;
+    let inflight = null;
+    let index = 0;
+
+    const open = () => {
+      const salt = newSalt();
+      const path = join(this.tmpDir, `${randomUUID()}.part`);
+      tmpPaths.add(path);
+      const enc = createEncryptStream(deriveKey(this.masterKey, salt));
+      const done = pipeline(enc, createWriteStream(path));
+      done.catch(() => {});
+      cur = { salt, path, enc, done, size: 0, idx: index++ };
+    };
+
+    const upload = async (c) => {
+      const text = captionText({ ...caption, i: c.idx, s: c.size, salt: c.salt.toString('hex') });
+      const messageId = await this.backend.uploadChunk(c.path, text);
+      chunks[c.idx] = { messageId, size: c.size, salt: c.salt };
+      await rm(c.path, { force: true });
+      tmpPaths.delete(c.path);
+    };
+
+    const seal = async () => {
+      const c = cur;
+      cur = null;
+      c.enc.end();
+      await c.done;
+      if (inflight) await inflight;
+      inflight = upload(c);
+      inflight.catch(() => {});
+    };
+
+    try {
+      for await (const data of stream) {
+        let piece = Buffer.isBuffer(data) ? data : Buffer.from(data);
+        md5.update(piece);
+        size += piece.length;
+        while (piece.length) {
+          if (!cur) open();
+          const part = piece.subarray(0, this.chunkSize - cur.size);
+          cur.size += part.length;
+          piece = piece.subarray(part.length);
+          await writePart(cur, part);
+          if (cur.size === this.chunkSize) await seal();
+        }
+      }
+      if (cur) await seal();
+      if (inflight) await inflight;
+    } catch (err) {
+      if (cur) {
+        cur.enc.destroy();
+        await cur.done.catch(() => {});
+      }
+      if (inflight) await inflight.catch(() => {});
+      await Promise.all([...tmpPaths].map((p) => rm(p, { force: true })));
+      const uploaded = chunks.filter(Boolean).map((c) => c.messageId);
+      if (uploaded.length) await this.backend.deleteChunks(uploaded).catch((e) => this.log.warn?.('cleanup failed', e));
+      throw err;
+    }
+    return { chunks, size, md5: md5.digest() };
+  }
+}
+
+/** Write to a chunk's encrypt stream; if its temp file fails, reject instead of waiting forever for 'drain'. */
+async function writePart(c, part) {
+  if (c.enc.destroyed) {
+    await c.done;
+    throw new Error('Temporary chunk file closed unexpectedly.');
+  }
+  if (!c.enc.write(part)) {
+    await Promise.race([
+      once(c.enc, 'drain'),
+      c.done.then(() => { throw new Error('Temporary chunk file closed unexpectedly.'); }),
+    ]);
+  }
+}
+
+function checkKey(key) {
+  if (typeof key !== 'string' || key.length === 0) throw Errors.InvalidArgument('Object key must not be empty.');
+  if (Buffer.byteLength(key) > 1024) throw Errors.InvalidArgument('Object key is longer than 1024 bytes.');
+}
+
+/** Caption stored with every Telegram message so the database can be rebuilt from the channel. */
+export function captionText({ b, k, u, p, i, s, salt }) {
+  const make = (key) => JSON.stringify({ v: 1, b, k: key, u, p, i, s, salt });
+  let text = make(k);
+  if (text.length <= CAPTION_MAX) return text;
+  let keep = k.length - (text.length - CAPTION_MAX) - 1;
+  while (keep > 0 && (text = make(k.slice(0, keep) + '…')).length > CAPTION_MAX) keep--;
+  return text;
+}
+
+function toInfo(row) {
+  return {
+    id: row.id,
+    bucket: row.bucket,
+    key: row.key,
+    size: row.size,
+    etag: row.etag,
+    contentType: row.content_type,
+    meta: JSON.parse(row.meta_json),
+    lastModified: new Date(row.updated_at),
+  };
+}
+
+// Drop keys that sit inside another selected folder: the folder already carries them.
+function withoutNested(keys) {
+  const folders = keys.filter((k) => k.endsWith('/'));
+  return [...new Set(keys)].filter((k) => !folders.some((f) => f !== k && k.startsWith(f)));
+}

@@ -1,0 +1,26 @@
+{
+  "name": "relaybox",
+  "version": "0.1.0",
+  "description": "Personal file storage on Telegram with a web UI and an S3-compatible API",
+  "scripts": {
+    "start": "node src/main.js",
+    "login": "node scripts/login.js",
+    "backup": "node scripts/backup.js",
+    "release": "node scripts/release.js",
+    "test": "node --test test/"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "fast-xml-parser": "^5.12.1",
+    "telegram": "^2.26.22"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=26"
+  }
+}

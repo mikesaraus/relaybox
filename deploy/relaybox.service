@@ -1,0 +1,24 @@
+# systemd service for running Relay Box from the release files, without Docker (docs/DEPLOY.md, option B).
+# Install: sudo cp deploy/relaybox.service /etc/systemd/system/ && sudo systemctl enable --now relaybox
+[Unit]
+Description=Relay Box (Telegram-backed file storage with an S3 API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relaybox
+Group=relaybox
+WorkingDirectory=/opt/relaybox
+ExecStart=/usr/bin/env node /opt/relaybox/src/main.js
+Restart=on-failure
+RestartSec=5
+# Relay Box may only write to its data folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/relaybox/data
+
+[Install]
+WantedBy=multi-user.target

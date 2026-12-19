@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Relay Box</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-logo" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="6" rx="2"/><rect x="5" y="8" width="14" height="4" rx="1.6" opacity=".72"/><rect x="7" y="4" width="10" height="3" rx="1.2" opacity=".45"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6c.6 0 1.2.25 1.6.7L12 7h6.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3h6.6c.5 0 1 .2 1.4.6l3.4 3.4c.4.4.6.9.6 1.4V19a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14 3.5V8h4.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.8" y="4.8" width="16.4" height="14.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="1.7"/><path d="m5 18 4.6-4.6a1.2 1.2 0 0 1 1.7 0L14 16l1.6-1.6a1.2 1.2 0 0 1 1.7 0L20 17" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.8" y="5.8" width="12.4" height="12.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m16.5 10.2 3.6-2.3v8.2l-3.6-2.3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 17.5V6.2l10-2v11.3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="6.8" cy="17.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="16.8" cy="15.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M11 4v2h2v2h-2v2h2v2h-2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="10.2" y="13.5" width="3.6" height="3.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M7 3h6.6c.5 0 1 .2 1.4.6l3.4 3.4c.4.4.6.9.6 1.4V19a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 12.5h7M8.5 15.5h7M8.5 9.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.2 6l-2.4 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V4.5m0 0-4 4m4-4 4 4M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4.5v11m0 0-4-4m4 4 4-4M5 15v2.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3.8 7.5a2 2 0 0 1 2-2h3.4c.5 0 1 .2 1.3.6L12 7.5h6.2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5.8a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 10.5v5M9.5 13h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m14.5 5.5 4 4M5 19l1-4.5L15.8 4.7a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2L9.5 18z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5.2c0-.7.5-1.2 1.2-1.2h2.6c.7 0 1.2.5 1.2 1.2V7m-7.7 0 .8 11.3A2 2 0 0 0 9.6 20h4.8a2 2 0 0 0 2-1.7L17.2 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11m0-11-11 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m15.3 15.3 4.2 4.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4.5 7h15M4.5 12h15M4.5 17h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 7.8v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16" r="1.05"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M3.5 8a2 2 0 0 1 2-2h3.7l2 2h7.3a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 13.5h6.2m-2.4-2.5 2.5 2.5-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 20h6m-3-4v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.2A7.8 7.8 0 0 1 9.8 4.5a7.8 7.8 0 1 0 9.7 9.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4.5H7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h7M11 12h9m0 0-3.2-3.2M20 12l-3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bucket" viewBox="0 0 24 24"><ellipse cx="12" cy="6.5" rx="7.5" ry="2.7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 6.5v11c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7v-11M4.5 12c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </svg>
+
+  <!-- Sign-in -->
+  <main id="login-view" class="login" hidden>
+    <form id="login-form" class="login-card" novalidate>
+      <div class="brand brand-lg">
+        <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+        <span>Relay Box</span>
+      </div>
+      <h1 class="login-title">Your files, stored in Telegram</h1>
+      <p class="login-sub">Enter the password from your <code>.env</code> file to open your drive.</p>
+      <label class="field">
+        <span class="field-label">Password</span>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="login-error" class="form-error" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit" id="login-submit">Open drive</button>
+    </form>
+  </main>
+
+  <!-- App -->
+  <div id="app-view" class="app" hidden>
+    <aside id="sidebar" class="sidebar" aria-label="Buckets and connection">
+      <div class="sidebar-head">
+        <div class="brand">
+          <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+          <span>Relay Box</span>
+        </div>
+        <button class="icon-btn only-mobile" id="close-sidebar" type="button" aria-label="Close menu">
+          <svg aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </div>
+
+      <nav class="buckets" aria-labelledby="buckets-heading">
+        <div class="section-head">
+          <h2 id="buckets-heading">Buckets</h2>
+          <button class="icon-btn small" id="new-bucket" type="button" aria-label="New bucket" title="New bucket">
+            <svg aria-hidden="true"><use href="#i-plus"/></svg>
+          </button>
+        </div>
+        <ul id="bucket-list" class="bucket-list"></ul>
+      </nav>
+
+      <section class="connect" aria-labelledby="connect-heading">
+        <h2 id="connect-heading">Connect S3 tools</h2>
+        <p class="connect-help">Point any S3 app at this endpoint with path-style addressing. Relay Box accepts any region, so pick the one your app expects.</p>
+        <dl class="kv">
+          <div><dt>Endpoint</dt><dd><code id="s3-endpoint"></code><button class="icon-btn small copy" type="button" data-copy="s3-endpoint" aria-label="Copy endpoint"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+          <div><dt><label for="s3-region">Region</label></dt><dd><span class="kv-select"><select id="s3-region"><optgroup label="North America"><option value="us-east-1" selected>us-east-1</option><option value="us-east-2">us-east-2</option><option value="us-west-1">us-west-1</option><option value="us-west-2">us-west-2</option><option value="ca-central-1">ca-central-1</option><option value="ca-west-1">ca-west-1</option><option value="mx-central-1">mx-central-1</option></optgroup><optgroup label="South America"><option value="sa-east-1">sa-east-1</option></optgroup><optgroup label="Europe"><option value="eu-west-1">eu-west-1</option><option value="eu-west-2">eu-west-2</option><option value="eu-west-3">eu-west-3</option><option value="eu-central-1">eu-central-1</option><option value="eu-central-2">eu-central-2</option><option value="eu-north-1">eu-north-1</option><option value="eu-south-1">eu-south-1</option><option value="eu-south-2">eu-south-2</option></optgroup><optgroup label="Asia Pacific"><option value="ap-east-1">ap-east-1</option><option value="ap-south-1">ap-south-1</option><option value="ap-south-2">ap-south-2</option><option value="ap-southeast-1">ap-southeast-1</option><option value="ap-southeast-2">ap-southeast-2</option><option value="ap-southeast-3">ap-southeast-3</option><option value="ap-southeast-4">ap-southeast-4</option><option value="ap-southeast-5">ap-southeast-5</option><option value="ap-southeast-7">ap-southeast-7</option><option value="ap-northeast-1">ap-northeast-1</option><option value="ap-northeast-2">ap-northeast-2</option><option value="ap-northeast-3">ap-northeast-3</option></optgroup><optgroup label="Middle East & Africa"><option value="me-south-1">me-south-1</option><option value="me-central-1">me-central-1</option><option value="il-central-1">il-central-1</option><option value="af-south-1">af-south-1</option></optgroup></select><svg aria-hidden="true"><use href="#i-chevron-down"/></svg></span><button class="icon-btn small copy" type="button" data-copy="s3-region" aria-label="Copy region"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+          <div><dt>Access key</dt><dd><code id="s3-key"></code><button class="icon-btn small copy" type="button" data-copy="s3-key" aria-label="Copy access key"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+        </dl>
+      </section>
+
+      <div class="sidebar-foot">
+        <p class="vault-note"><svg aria-hidden="true"><use href="#i-lock"/></svg>Encrypted before it reaches Telegram</p>
+        <div class="foot-row">
+          <button class="btn btn-ghost btn-sm" id="logout" type="button"><svg aria-hidden="true"><use href="#i-logout"/></svg>Sign out</button>
+          <div class="theme-picker" id="theme-picker" role="radiogroup" aria-label="Theme">
+            <button type="button" role="radio" data-theme-value="system" aria-label="System theme" title="System"><svg aria-hidden="true"><use href="#i-monitor"/></svg></button>
+            <button type="button" role="radio" data-theme-value="light" aria-label="Light theme" title="Light"><svg aria-hidden="true"><use href="#i-sun"/></svg></button>
+            <button type="button" role="radio" data-theme-value="dark" aria-label="Dark theme" title="Dark"><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div class="scrim" id="scrim" hidden></div>
+
+    <main class="main" id="main">
+      <header class="toolbar">
+        <button class="icon-btn only-mobile" id="open-sidebar" type="button" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">
+          <svg aria-hidden="true"><use href="#i-menu"/></svg>
+        </button>
+        <div class="crumbs-wrap">
+          <nav aria-label="Folder path"><ol id="crumbs" class="crumbs"></ol></nav>
+          <h1 id="folder-title" class="folder-title">Relay Box</h1>
+        </div>
+        <div class="toolbar-actions">
+          <label class="search">
+            <svg aria-hidden="true"><use href="#i-search"/></svg>
+            <span class="visually-hidden">Search this folder and its subfolders</span>
+            <input id="filter" type="search" placeholder="Search files" autocomplete="off">
+          </label>
+          <button class="btn btn-secondary" id="new-folder" type="button" aria-label="New folder"><svg aria-hidden="true"><use href="#i-folder-plus"/></svg><span class="label-text">New folder</span></button>
+          <div class="split">
+            <button class="btn btn-primary" id="upload-files" type="button" aria-label="Upload files"><svg aria-hidden="true"><use href="#i-upload"/></svg><span class="label-text">Upload</span></button>
+            <button class="btn btn-primary split-more" id="upload-folder" type="button" title="Upload a folder" aria-label="Upload a folder"><svg aria-hidden="true"><use href="#i-folder"/></svg></button>
+          </div>
+          <input id="file-input" type="file" multiple hidden>
+          <input id="folder-input" type="file" webkitdirectory multiple hidden>
+        </div>
+      </header>
+
+      <p id="search-status" class="search-status" role="status" hidden></p>
+      <div id="selection-bar" class="selection-bar" hidden>
+        <button class="icon-btn small" id="sel-clear" type="button" aria-label="Clear selection" title="Clear selection (Esc)"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+        <span id="sel-count" class="sel-count" role="status"></span>
+        <div class="sel-actions">
+          <button class="btn btn-secondary btn-sm" id="sel-move" type="button" aria-label="Move to…"><svg aria-hidden="true"><use href="#i-move"/></svg><span class="label-text">Move to…</span></button>
+          <button class="btn btn-secondary btn-sm sel-danger" id="sel-delete" type="button" aria-label="Delete selected"><svg aria-hidden="true"><use href="#i-trash"/></svg><span class="label-text">Delete</span></button>
+        </div>
+      </div>
+      <section id="content" class="content" aria-live="polite" aria-busy="false"></section>
+
+      <div id="drop-overlay" class="drop-overlay" hidden>
+        <div class="drop-card">
+          <svg aria-hidden="true"><use href="#i-upload"/></svg>
+          <p class="drop-title">Drop to upload</p>
+          <p class="drop-dest" id="drop-dest"></p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Upload tray -->
+  <section id="tray" class="tray" hidden aria-labelledby="tray-title">
+    <header class="tray-head">
+      <h2 id="tray-title">Uploads</h2>
+      <div class="tray-head-actions">
+        <button class="btn btn-ghost btn-sm" id="tray-toggle" type="button" aria-expanded="true">Hide</button>
+        <button class="icon-btn small" id="tray-close" type="button" aria-label="Clear finished uploads"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+    </header>
+    <ul id="tray-list" class="tray-list"></ul>
+  </section>
+
+  <!-- Dialogs -->
+  <dialog id="prompt-dialog" class="dialog">
+    <form method="dialog" id="prompt-form">
+      <h2 id="prompt-title" class="dialog-title"></h2>
+      <p id="prompt-help" class="dialog-help"></p>
+      <label class="field">
+        <span class="field-label" id="prompt-label"></span>
+        <input id="prompt-input" autocomplete="off" spellcheck="false" aria-describedby="prompt-error">
+      </label>
+      <p id="prompt-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="prompt-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="prompt-ok" value="ok" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog">
+    <form method="dialog">
+      <h2 id="confirm-title" class="dialog-title"></h2>
+      <p id="confirm-text" class="dialog-help"></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" value="cancel" type="submit" autofocus>Cancel</button>
+        <button class="btn btn-secondary" id="confirm-alt" value="alt" type="submit" hidden></button>
+        <button class="btn btn-danger" id="confirm-ok" value="ok" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="move-dialog" class="dialog move" aria-labelledby="move-title">
+    <form method="dialog">
+      <h2 id="move-title" class="dialog-title"></h2>
+      <nav aria-label="Destination folder"><ol id="move-crumbs" class="crumbs move-crumbs"></ol></nav>
+      <ul id="move-list" class="move-list" aria-label="Folders"></ul>
+      <p id="move-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions move-actions">
+        <button class="btn btn-ghost" id="move-new-folder" type="button" aria-label="New folder" title="New folder"><svg aria-hidden="true"><use href="#i-folder-plus"/></svg><span class="label-text">New folder</span></button>
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" id="move-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="move-ok" value="ok" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="preview-dialog" class="dialog preview">
+    <header class="preview-head">
+      <div class="preview-meta">
+        <h2 id="preview-title" class="preview-title"></h2>
+        <p id="preview-sub" class="preview-sub"></p>
+      </div>
+      <a class="btn btn-secondary btn-sm" id="preview-download" download><svg aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+      <button class="icon-btn" id="preview-close" type="button" aria-label="Close preview"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div id="preview-body" class="preview-body"></div>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>
