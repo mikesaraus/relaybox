@@ -12,6 +12,7 @@
 #
 # Unattended installs read these instead of asking (pass them as: curl ... | sudo VAR=value bash):
 #   RELAYBOX_TG_API_ID, RELAYBOX_TG_API_HASH, RELAYBOX_WEB_PASSWORD   settings for a new install
+#   RELAYBOX_TG_CHANNEL_TITLE   name of the Telegram channel it creates (default: Relay Box Storage)
 #   RELAYBOX_HTTPS=tailscale|caddy|none   RELAYBOX_DOMAIN=files.example.com   RELAYBOX_LOGIN=no
 #   RELAYBOX_INSTALL_NODE=yes|no   RELAYBOX_DIR=/opt/relaybox   RELAYBOX_SOURCE=<url, .tar.gz or folder>
 set -euo pipefail
@@ -204,7 +205,7 @@ env_quote() { # quote a value with a quote character it does not contain (single
   elif [[ $v != *"'"* ]]; then printf "'%s'" "$v"
   elif [[ $v != *'"'* ]]; then printf '"%s"' "$v"
   elif [[ $v != *'`'* ]]; then printf '`%s`' "$v"
-  else die "That password uses all three quote characters (' \" \`). Leave one of them out."
+  else die "That value uses all three quote characters (' \" \`). Leave one of them out."
   fi
 }
 
@@ -220,6 +221,7 @@ free_port() {
 
 write_env() {
   local api_id=${RELAYBOX_TG_API_ID:-} api_hash=${RELAYBOX_TG_API_HASH:-} pw=${RELAYBOX_WEB_PASSWORD:-} port
+  local title=${RELAYBOX_TG_CHANNEL_TITLE:-} default_title='Relay Box Storage'
   note 'Relay Box needs your Telegram API keys. Get them once at https://my.telegram.org'
   note '(sign in, then "API development tools"). They stay on this server.'
   while ! [[ $api_id =~ ^[0-9]+$ ]]; do
@@ -231,6 +233,18 @@ write_env() {
     ask api_hash 'api_hash (hidden as you type)' '' secret
     [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]] || warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.'
   done
+  if [ -z "$title" ] && [ "$HAS_TTY" = yes ]; then
+    printf '\n'
+    note 'Relay Box keeps your files in a private Telegram channel it creates. What should it be called?'
+    note '(Used only when the channel is created. You can rename it in Telegram later.)'
+    while :; do
+      ask title 'Channel name' "$default_title"
+      [ "${#title}" -le 128 ] && break
+      warn 'Telegram allows up to 128 characters. Try a shorter name.'
+    done
+  fi
+  title=${title:-$default_title}
+  [ "${#title}" -le 128 ] || die 'RELAYBOX_TG_CHANNEL_TITLE is longer than the 128 characters Telegram allows.'
   if [ -z "$pw" ] && [ "$HAS_TTY" = yes ]; then
     printf '\n'
     note 'Choose a password for the Relay Box web page.'
@@ -245,6 +259,7 @@ write_env() {
       echo '# KEEP A COPY OF THIS FILE SOMEWHERE SAFE. Without ENCRYPTION_KEY your files in Telegram cannot be read.'
       echo "TG_API_ID=$api_id"
       echo "TG_API_HASH=$api_hash"
+      echo "TG_CHANNEL_TITLE=$(env_quote "$title")"
       echo "S3_ACCESS_KEY=$(rand_text 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')"
       echo "S3_SECRET_KEY=$(rand_text 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')"
       echo "ENCRYPTION_KEY=$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"

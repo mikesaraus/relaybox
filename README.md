@@ -177,7 +177,8 @@ It installs the latest release into `/opt/relaybox` (checking its checksum) and 
 service that starts after reboots, with a nightly backup. Step by step, it:
 
 - checks for Node.js 26 and offers to install it;
-- asks for your Telegram `api_id` and `api_hash` and a web password, and makes up the S3 keys and
+- asks for your Telegram `api_id` and `api_hash`, a name for the storage channel (Enter keeps
+  "Relay Box Storage") and a web password, and makes up the S3 keys and
   encryption key;
 - signs in to Telegram;
 - offers HTTPS: privately with Tailscale, publicly on your domain with Caddy, or later;
@@ -250,7 +251,8 @@ missing or too old.
 irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/install.ps1 | iex
 ```
 
-It asks for your Telegram `api_id` and `api_hash` and a web page password, and makes up the S3 keys
+It asks for your Telegram `api_id` and `api_hash`, a name for the storage channel (Enter keeps
+"Relay Box Storage") and a web page password, and makes up the S3 keys
 and the encryption key. Everything lives in `%LOCALAPPDATA%\RelayBox`. Back up the `.env` file and the
 `data` folder there.
 

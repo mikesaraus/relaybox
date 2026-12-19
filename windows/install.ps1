@@ -155,7 +155,7 @@ $RelayBoxFallback = 'https://github.com/mikesaraus/relaybox/archive/refs/heads/m
     if ($value -match '^[A-Za-z0-9_.@:/+=-]*$') { return $value }
     # Single quotes first: inside them nothing is treated specially (double quotes expand \n).
     foreach ($q in @("'", '"', '`')) { if (-not $value.Contains($q)) { return "$q$value$q" } }
-    throw 'That password uses all three quote characters (" '' `). Leave one of them out.'
+    throw 'That value uses all three quote characters (" '' `). Leave one of them out.'
   }
 
   function Read-EnvFile([string]$path) {
@@ -192,6 +192,16 @@ $RelayBoxFallback = 'https://github.com/mikesaraus/relaybox/archive/refs/heads/m
       if ($apiHash -notmatch '^[0-9a-fA-F]{32}$') { Write-Warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.' }
     }
     Write-Host ''
+    Write-Note 'Relay Box keeps your files in a private Telegram channel it creates. What should it be called?'
+    Write-Note '(Used only when the channel is created. You can rename it in Telegram later.)'
+    $defaultTitle = 'Relay Box Storage'
+    $title = ''
+    while (-not $title) {
+      $title = (Read-Host "    Channel name [$defaultTitle]").Trim()
+      if (-not $title) { $title = $defaultTitle }
+      if ($title.Length -gt 128) { Write-Warn 'Telegram allows up to 128 characters. Try a shorter name.'; $title = '' }
+    }
+    Write-Host ''
     Write-Note 'Choose a password for the Relay Box web page.'
     $password = Read-Secret '    Password (leave empty to have one made up for you)'
     $made = $false
@@ -203,6 +213,7 @@ $RelayBoxFallback = 'https://github.com/mikesaraus/relaybox/archive/refs/heads/m
       '# KEEP A COPY OF THIS FILE SOMEWHERE SAFE. Without ENCRYPTION_KEY your files in Telegram cannot be read.',
       "TG_API_ID=$apiId",
       "TG_API_HASH=$apiHash",
+      "TG_CHANNEL_TITLE=$(Format-EnvValue $title)",
       "S3_ACCESS_KEY=$(New-RandomText 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')",
       "S3_SECRET_KEY=$(New-RandomText 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')",
       "ENCRYPTION_KEY=$(New-HexKey)",
