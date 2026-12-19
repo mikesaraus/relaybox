@@ -1,5 +1,5 @@
 // Safe copy of the file index (data/relaybox.db) while Relay Box keeps running: npm run backup
-// Writes DATA_DIR/backups/relaybox-<UTC time>.db and keeps the newest KEEP (default 14).
+// Writes DATA_DIR/backups/relaybox-<UTC time>.db and keeps the newest BACKUP_KEEP (default 14).
 // Without this database, the files in Telegram cannot be found or decrypted, so copy backups off the server too.
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -7,6 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { snapshotDatabase } from '../src/db.js';
 
 const NAME = /^relaybox-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.db$/;
+
+/** How many local backups to keep: BACKUP_KEEP, or KEEP (its old name), else 14. */
+export function backupKeep(env = process.env) {
+  const n = Number(env.BACKUP_KEEP ?? env.KEEP);
+  return Number.isInteger(n) && n >= 1 ? n : 14;
+}
 
 export function backupDatabase(dataDir, { keep = 14, now = new Date() } = {}) {
   const source = join(dataDir, 'relaybox.db');
@@ -26,7 +32,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (existsSync('.env')) process.loadEnvFile('.env');
   const dataDir = resolve(process.env.DATA_DIR || './data');
   try {
-    const file = backupDatabase(dataDir, { keep: Number(process.env.KEEP) || 14 });
+    const file = backupDatabase(dataDir, { keep: backupKeep() });
     console.log(`Backup written: ${file}`);
   } catch (err) {
     console.error(`Backup failed: ${err.message}`);

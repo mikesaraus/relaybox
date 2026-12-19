@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.js';
-import { backupDatabase } from '../scripts/backup.js';
+import { backupDatabase, backupKeep } from '../scripts/backup.js';
 
 const tempDataDir = (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'relaybox-backup-'));
@@ -44,4 +44,12 @@ test('only the newest backups are kept', (t) => {
 test('backing up without a database explains what is wrong', (t) => {
   const dataDir = tempDataDir(t);
   assert.throws(() => backupDatabase(dataDir), /No database at .*relaybox\.db/);
+});
+
+test('BACKUP_KEEP sets how many local backups stay; the old name KEEP still works', () => {
+  assert.equal(backupKeep({}), 14);
+  assert.equal(backupKeep({ BACKUP_KEEP: '7' }), 7);
+  assert.equal(backupKeep({ KEEP: '5' }), 5);
+  assert.equal(backupKeep({ BACKUP_KEEP: '7', KEEP: '5' }), 7);
+  for (const bad of ['0', '-3', '2.5', 'ten', '']) assert.equal(backupKeep({ BACKUP_KEEP: bad }), 14);
 });

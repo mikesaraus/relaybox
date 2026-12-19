@@ -574,8 +574,8 @@ Your files are in Telegram, but **the file index (`data/relaybox.db`) is the onl
     | `TZ` | (the machine's) | Docker only: the container runs on UTC, so set your time zone, e.g. `TZ=Asia/Manila` |
 
 - **Local backup on the server.** `node scripts/backup.js` (`npm run backup`) makes a safe copy in
-  `data/backups` while Relay Box keeps running, and keeps the newest 14 (set `KEEP` in `.env` to change
-  that).
+  `data/backups` while Relay Box keeps running, and keeps the newest 14 (set `BACKUP_KEEP` in `.env` to
+  change that; the old name `KEEP` still works).
   - **One-line installer:** already set up (a systemd timer at 03:00). Check it with
     `systemctl list-timers relaybox-backup.timer`.
   - **By hand:** add a line with `crontab -e`:
