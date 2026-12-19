@@ -1,6 +1,6 @@
 {
   "name": "relaybox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Personal file storage on Telegram with a web UI and an S3-compatible API",
   "scripts": {
     "start": "node src/main.js",
