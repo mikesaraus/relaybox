@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS upload_part_chunks (
   FOREIGN KEY (upload_id, part_number) REFERENCES upload_parts(upload_id, part_number) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS upload_part_chunks_chunk ON upload_part_chunks(chunk_id);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
 `;
 
 /** Write a consistent copy of the database at source to target, even while the server is writing to it. */
@@ -103,6 +108,16 @@ export class Db {
   // settings
   getSetting(k) { return this.q('SELECT v FROM settings WHERE k = ?').get(k)?.v ?? null; }
   setSetting(k, v) { this.q('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v)); }
+
+  // web sessions (only a hash of each token is kept)
+  insertSession(hash, now) { this.q('INSERT INTO sessions (token_hash, created_at, last_seen) VALUES (?, ?, ?)').run(hash, now, now); }
+  getSession(hash) { return this.q('SELECT token_hash, created_at, last_seen FROM sessions WHERE token_hash = ?').get(hash); }
+  touchSession(hash, now) { this.q('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').run(now, hash); }
+  deleteSession(hash) { this.q('DELETE FROM sessions WHERE token_hash = ?').run(hash); }
+  deleteAllSessions() { this.q('DELETE FROM sessions').run(); }
+  deleteStaleSessions(createdBefore, seenBefore) {
+    this.q('DELETE FROM sessions WHERE created_at < ? OR last_seen < ?').run(createdBefore, seenBefore);
+  }
 
   // buckets
   insertBucket(name, now) {

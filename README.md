@@ -8,9 +8,9 @@ apps work with it unchanged.
   light and dark theme.
 - **S3 API:** multipart uploads, ranged downloads, presigned links and CORS, for your apps and tools.
 - **Windows drive letter:** your buckets as folders in Explorer.
-- **Private:** everything is encrypted (AES-256-GCM) before it leaves your machine. Large files are
-  split into pieces, so there is no size limit.
-- **Backed up daily:** the index of your files goes to a second Telegram channel, `[BACKUP] <name>`.
+- **Private:** everything is encrypted (AES-256-GCM) before it leaves your machine, file names and
+  backups included. Large files are split into pieces, so there is no size limit.
+- **Backed up daily:** the index of your files goes, encrypted, to a second Telegram channel, `[BACKUP] <name>`.
 
 ![The Relay Box web page: buckets in the sidebar, and the folders and files of the photos bucket with their sizes](docs/images/files-light.png)
 
@@ -63,6 +63,8 @@ setups and the drive letter on its own, see the guide.
   `.env`.
 - **Telegram may object.** Using Telegram as bulk storage is outside its intended use, and accounts can be
   rate-limited or restricted. Don't keep the only copy of anything important here.
+- **Use a Telegram account just for Relay Box** if you can. Relay Box keeps that account's sign-in on the
+  machine it runs on, and the sign-in can read every chat of the account.
 
 ## Development
 
@@ -78,9 +80,16 @@ npm start       # needs a filled-in .env (see .env.example) and `npm run login` 
 npm test                                   # everything passes
 npm version patch -m "Release %s"          # 0.1.0 -> 0.1.1: updates package.json, commits, tags v0.1.1
 git push --follow-tags                     # sends the commit and the tag to GitHub
-npm run release                            # builds dist/relaybox.zip, dist/relaybox.tar.gz, dist/SHA256SUMS
-gh release create v$(node -p "require('./package.json').version") dist/relaybox.zip dist/relaybox.tar.gz dist/SHA256SUMS --generate-notes
+npm run release                            # builds and signs dist/relaybox.zip, relaybox.tar.gz, SHA256SUMS(.sig)
+gh release create v$(node -p "require('./package.json').version") dist/relaybox.zip dist/relaybox.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig --generate-notes
 ```
+
+`npm run release` signs `SHA256SUMS` with the release signing key, `~/.config/relaybox/release-signing-key.pem`
+(or the file `RELAYBOX_SIGNING_KEY` names), and refuses any other key. The installers and updaters hold its
+public half (`RELEASE_PUBLIC_KEY` in `scripts/release.js`) and refuse downloads without a valid signature.
+Keep the key file only on your own computer, with a copy in your password manager. If it is ever lost or
+leaked, make a new one, put its public half in `scripts/release.js` and the four installer and updater
+scripts (`npm test` checks they agree), and release again.
 
 Use `npm version minor` for new features and `npm version major` for changes people must act on.
 `npm version` needs every change committed first. The release files hold everything needed to run with

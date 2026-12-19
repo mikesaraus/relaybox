@@ -114,3 +114,60 @@ export async function* decryptRange(key, plainSize, fetchCipher, start, end) {
   }
   if (i <= last) throw new Error('Encrypted chunk is truncated');
 }
+
+/**
+ * Transform that decrypts the block format back into plaintext (the reverse of createEncryptStream).
+ * The last block is only known at the end, so one sealed block is always held back until more arrives.
+ */
+export function createDecryptStream(key) {
+  let pending = [];
+  let pendingLen = 0;
+  let index = 0;
+
+  const take = (n) => {
+    const all = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingLen);
+    const head = all.subarray(0, n);
+    const rest = all.subarray(n);
+    pending = rest.length ? [rest] : [];
+    pendingLen = rest.length;
+    return head;
+  };
+
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      pending.push(chunk);
+      pendingLen += chunk.length;
+      try {
+        while (pendingLen > CBLOCK) this.push(openBlock(key, index++, take(CBLOCK), false));
+        cb();
+      } catch {
+        cb(new Error('The data cannot be decrypted: wrong key, or damaged.'));
+      }
+    },
+    flush(cb) {
+      try {
+        if (pendingLen < TAG) throw new Error('truncated');
+        this.push(openBlock(key, index++, take(pendingLen), true));
+        cb();
+      } catch {
+        cb(new Error('The data cannot be decrypted: wrong key, or damaged.'));
+      }
+    },
+  });
+}
+
+// Telegram message captions: the recovery details of a stored piece (bucket, key, upload, piece number)
+// sealed with a key derived from the master key and the piece's own salt.
+export function sealCaption(masterKey, salt, text) {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', deriveKey(masterKey, salt, 'relaybox-caption'), iv);
+  const body = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+  return Buffer.concat([iv, body, c.getAuthTag()]).toString('base64url');
+}
+
+export function openCaption(masterKey, salt, sealed) {
+  const buf = Buffer.from(sealed, 'base64url');
+  const d = createDecipheriv('aes-256-gcm', deriveKey(masterKey, salt, 'relaybox-caption'), buf.subarray(0, 12));
+  d.setAuthTag(buf.subarray(buf.length - TAG));
+  return Buffer.concat([d.update(buf.subarray(12, buf.length - TAG)), d.final()]).toString('utf8');
+}

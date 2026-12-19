@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
 import { Errors, S3Error } from './errors.js';
-import { createEncryptStream, decryptRange, deriveKey, newSalt } from './crypto.js';
+import { createEncryptStream, decryptRange, deriveKey, newSalt, openCaption, sealCaption } from './crypto.js';
 
 const BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const CAPTION_MAX = 1024;
@@ -23,6 +23,24 @@ export class Storage {
     this.tmpDir = tmpDir;
     this.chunkSize = chunkSize;
     this.log = log;
+  }
+
+  // ---------- presigned links ----------
+
+  /** Presigned links signed before this time (ms since 1970) are refused; null when none were cancelled. */
+  presignedNotBefore() {
+    const v = this.db.getSetting('presigned_not_before');
+    return v ? Number(v) : null;
+  }
+
+  /**
+   * Cancel every presigned link made so far. Links carry their signing time to the second, so the cut-off
+   * is the next whole second: a link made in the same second as the cancel is cancelled too.
+   */
+  cancelPresignedLinks(now = Date.now()) {
+    const t = Math.ceil(now / 1000) * 1000;
+    this.db.setSetting('presigned_not_before', t);
+    return new Date(t);
   }
 
   // ---------- buckets ----------
@@ -383,7 +401,7 @@ export class Storage {
     };
 
     const upload = async (c) => {
-      const text = captionText({ ...caption, i: c.idx, s: c.size, salt: c.salt.toString('hex') });
+      const text = captionText(this.masterKey, c.salt, { ...caption, i: c.idx, s: c.size });
       const messageId = await this.backend.uploadChunk(c.path, text);
       chunks[c.idx] = { messageId, size: c.size, salt: c.salt };
       await rm(c.path, { force: true });
@@ -450,14 +468,34 @@ function checkKey(key) {
   if (Buffer.byteLength(key) > 1024) throw Errors.InvalidArgument('Object key is longer than 1024 bytes.');
 }
 
-/** Caption stored with every Telegram message so the database can be rebuilt from the channel. */
-export function captionText({ b, k, u, p, i, s, salt }) {
-  const make = (key) => JSON.stringify({ v: 1, b, k: key, u, p, i, s, salt });
-  let text = make(k);
+/**
+ * Caption stored with every Telegram message, so the database could be rebuilt from the channel by whoever
+ * holds ENCRYPTION_KEY. The details (bucket, key, upload, piece) are encrypted: Telegram, and anyone who
+ * gets into the Telegram account, sees only the version and the piece's salt.
+ * Captions are limited to 1024 characters, so a very long key is shortened to fit.
+ */
+export function captionText(masterKey, salt, { b, k, u, p, i, s }) {
+  const saltHex = salt.toString('hex');
+  const make = (key) => JSON.stringify({ v: 2, salt: saltHex, c: sealCaption(masterKey, salt, JSON.stringify({ b, k: key, u, p, i, s })) });
+  const text = make(k);
   if (text.length <= CAPTION_MAX) return text;
-  let keep = k.length - (text.length - CAPTION_MAX) - 1;
-  while (keep > 0 && (text = make(k.slice(0, keep) + '…')).length > CAPTION_MAX) keep--;
-  return text;
+  // The sealed length grows with the key's UTF-8 length: find the longest start of the key that fits.
+  const chars = [...k];
+  let lo = 0;
+  let hi = chars.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (make(chars.slice(0, mid).join('') + '…').length <= CAPTION_MAX) lo = mid;
+    else hi = mid - 1;
+  }
+  return make(chars.slice(0, lo).join('') + '…');
+}
+
+/** The details sealed in a caption made by captionText (or the plain ones of version 1 captions). */
+export function readCaption(masterKey, text) {
+  const outer = JSON.parse(text);
+  if (outer.v === 1) return outer;
+  return JSON.parse(openCaption(masterKey, Buffer.from(outer.salt, 'hex'), outer.c));
 }
 
 function toInfo(row) {

@@ -21,7 +21,7 @@ COPY src ./src
 COPY public ./public
 COPY scripts ./scripts
 # The image's built-in "node" user (uid 1000) runs the server, never root.
-RUN mkdir -p /data && chown node:node /data
+RUN mkdir -p /data && chown node:node /data && chmod 700 /data
 USER node
 VOLUME ["/data"]
 EXPOSE 8080

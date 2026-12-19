@@ -7,6 +7,8 @@ import { loadConfig } from '../src/config.js';
 import { openDb } from '../src/db.js';
 import { createTelegramClient, saveSession, TelegramBackend } from '../src/backends/telegram.js';
 
+process.umask(0o077); // the Telegram sign-in and the database are for this user only
+
 let config;
 try {
   config = loadConfig();

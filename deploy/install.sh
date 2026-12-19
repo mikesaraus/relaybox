@@ -11,7 +11,9 @@
 # encryption key, S3 keys, data and Telegram sign-in are kept. Remove it with deploy/uninstall.sh.
 #
 # Unattended installs read these instead of asking (pass them as: curl ... | sudo VAR=value bash):
-#   RELAYBOX_TG_API_ID, RELAYBOX_TG_API_HASH, RELAYBOX_WEB_PASSWORD   settings for a new install
+#   RELAYBOX_TG_API_ID, RELAYBOX_TG_API_HASH   settings for a new install
+#   RELAYBOX_WEB_PASSWORD_FILE  a file holding the web page password (at least 12 characters). Better than
+#                               RELAYBOX_WEB_PASSWORD, which shows up in the process list and shell history.
 #   RELAYBOX_TG_CHANNEL_TITLE   name of the Telegram channel it creates (default: Relay Box Storage)
 #   RELAYBOX_TG_BACKUP_TIME     daily backup of the file index to Telegram, 24-hour clock (default: 03:00)
 #   RELAYBOX_HTTPS=tailscale|caddy|none   RELAYBOX_DOMAIN=files.example.com   RELAYBOX_LOGIN=no
@@ -22,6 +24,11 @@ set -euo pipefail
 RELEASE_URL="https://github.com/mikesaraus/relaybox/releases/latest/download"
 RAW_URL="https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy"
 MIN_NODE=26
+MIN_PW=12 # web page password; shorter ones lock the web page
+# Releases are signed with this key (Ed25519, JWK "x"); scripts/release.js holds the same value.
+RELEASE_PUBLIC_KEY=9zwLpxzOLHJ61SGn1U7MCWMg7CzX-L5nGZpLKo1i6eU
+# SHA-256 of releases published before signing began (0.1.2), accepted without a signature.
+PINNED_SHA256=19fc6c07857c3fe1e21e6d8e94f54b501e190ad887d05482bc37a767364e79fb,61f37356ac719183e3993a8569b1b5faab77902d2af89bfefae62eafaa2891ad
 DIR="${RELAYBOX_DIR:-/opt/relaybox}"
 SVC_USER=relaybox
 UNIT_DIR=/etc/systemd/system
@@ -115,6 +122,41 @@ rand_text() { # rand_text LENGTH ALPHABET
     console.log(s);' "$1" "$2"
 }
 
+# verify_release FILE NAME SUMS SIG: stop unless FILE is a genuine release (see the script below).
+verify_release() {
+  cat >"$TMP/verify-release.js" <<'VERIFY'
+// verify-release.js FILE NAME SUMS SIG PUBLIC_KEY PINNED: checks a downloaded release file.
+// SHA256SUMS must carry a valid Ed25519 signature by the release key, and FILE must match its line there.
+// Releases from before signing began are accepted only by their exact SHA-256 (PINNED, comma-separated).
+const fs = require('node:fs');
+const c = require('node:crypto');
+const [file, name, sums, sig, pub, pinned = ''] = process.argv.slice(2);
+const fail = (msg) => { console.error(`    ${msg}`); process.exit(1); };
+const hash = c.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
+  if (!sums || !fs.existsSync(sums)) fail('The release checksums (SHA256SUMS) are missing.');
+  const text = fs.readFileSync(sums);
+  let good = false;
+  try {
+    const key = c.createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: pub }, format: 'jwk' });
+    good = c.verify(null, text, key, Buffer.from(fs.readFileSync(sig, 'utf8').trim(), 'base64'));
+  } catch { good = false; }
+  if (!good) fail('The release signature is not valid: this download was not published by Relay Box.');
+  const line = text.toString('utf8').split('\n').map((l) => l.trim()).find((l) => l.endsWith(`  ${name}`));
+  if (!line || line.split(/\s+/)[0] !== hash) fail(`${name} does not match its signed checksum.`);
+  console.log('signed');
+} else if (pinned.split(',').includes(hash)) {
+  console.log('pinned');
+} else {
+  fail('This release is not signed, so it cannot be checked. It was not installed.');
+}
+VERIFY
+  local how
+  how=$(node "$TMP/verify-release.js" "$1" "$2" "$3" "$4" "$RELEASE_PUBLIC_KEY" "$PINNED_SHA256") \
+    || die 'The download could not be verified, so nothing was installed. Run the command again; if it keeps failing, report it.'
+  if [ "$how" = signed ]; then note 'Signature and checksum verified.'; else note 'Checksum verified (a release from before signing).'; fi
+}
+
 # The folder this script sits in, when it is run from an unpacked release or a copy of the project.
 local_project() {
   local src=${BASH_SOURCE[0]:-}
@@ -133,13 +175,14 @@ get_release() {
   if [ -z "$spec" ]; then
     note 'Downloading the latest release from GitHub.'
     fetch "$RELEASE_URL/relaybox.tar.gz" "$TMP/relaybox.tar.gz" || die 'Could not download Relay Box.'
-    if command -v sha256sum >/dev/null 2>&1 && fetch "$RELEASE_URL/SHA256SUMS" "$TMP/SHA256SUMS"; then
-      (cd "$TMP" && grep ' relaybox.tar.gz$' SHA256SUMS | sha256sum -c --quiet -) || die 'The download does not match its checksum. Run the command again.'
-      note 'Checksum verified.'
-    fi
+    # A release without a signature has no SHA256SUMS.sig; the verifier then accepts only a pinned release.
+    fetch "$RELEASE_URL/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null || rm -f "$TMP/SHA256SUMS"
+    fetch "$RELEASE_URL/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig" 2>/dev/null || rm -f "$TMP/SHA256SUMS.sig"
+    verify_release "$TMP/relaybox.tar.gz" relaybox.tar.gz "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
     spec=$TMP/relaybox.tar.gz
   elif [[ $spec == http://* || $spec == https://* ]]; then
     fetch "$spec" "$TMP/relaybox.tar.gz" || die "Could not download $spec"
+    warn "Not verified: $spec is your own choice (RELAYBOX_SOURCE), not a signed release."
     spec=$TMP/relaybox.tar.gz
   fi
   if [ -d "$spec" ]; then
@@ -223,6 +266,53 @@ free_port() {
 
 valid_time() { [[ $1 =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; }
 
+new_password() { rand_text 24 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; }
+
+# ask_password VAR PROMPT KEEP: asks until the answer is empty or at least MIN_PW characters long. Empty means
+# "keep the current one" when KEEP is yes, and "make one up" otherwise (then MADE_PASSWORD is set).
+ask_password() {
+  local __pvar=$1 prompt=$2 keep=$3 reply
+  while :; do
+    ask reply "$prompt" '' secret
+    if [ -z "$reply" ]; then
+      [ "$keep" = yes ] && break
+      reply=$(new_password); MADE_PASSWORD=$reply; break
+    fi
+    [ "${#reply}" -ge "$MIN_PW" ] && break
+    warn "Use at least $MIN_PW characters: a short password can be guessed. Try again."
+  done
+  printf -v "$__pvar" '%s' "$reply"
+}
+
+# The password given for an unattended install, from RELAYBOX_WEB_PASSWORD_FILE or RELAYBOX_WEB_PASSWORD.
+given_password() {
+  local pw=${RELAYBOX_WEB_PASSWORD:-}
+  if [ -n "${RELAYBOX_WEB_PASSWORD_FILE:-}" ]; then
+    [ -r "$RELAYBOX_WEB_PASSWORD_FILE" ] || die "Cannot read RELAYBOX_WEB_PASSWORD_FILE ($RELAYBOX_WEB_PASSWORD_FILE)."
+    pw=$(head -n1 "$RELAYBOX_WEB_PASSWORD_FILE" | tr -d '\r')
+  fi
+  if [ -n "$pw" ] && [ "${#pw}" -lt "$MIN_PW" ]; then die "The web page password must be at least $MIN_PW characters."; fi
+  printf '%s' "$pw"
+}
+
+# An existing install whose password is too short (made before the minimum): the web page stays locked until
+# it is replaced, so ask for a new one now.
+fix_short_password() {
+  local cur
+  cur=$(env_get WEB_PASSWORD)
+  [ "${#cur}" -ge "$MIN_PW" ] && return 0
+  printf '\n'
+  warn "Your web page password is shorter than $MIN_PW characters, so Relay Box keeps the web page locked."
+  if [ "$HAS_TTY" != yes ]; then
+    warn "Choose a longer one: run the install command again, or set WEB_PASSWORD in $DIR/.env and restart Relay Box."
+    return 0
+  fi
+  local pw
+  ask_password pw "New web page password (at least $MIN_PW characters; leave empty to have one made up)" no
+  set_env WEB_PASSWORD "$pw"
+  note "Saved in $DIR/.env"
+}
+
 # set_env KEY VALUE: put KEY=VALUE in .env in place of KEY's line (or add it); every other line is kept as is.
 set_env() {
   node -e '
@@ -244,12 +334,13 @@ set_env() {
 # shows the current value, Enter keeps it, and only changed values are written: the encryption key, S3 keys
 # and everything else in .env stay as they are. RELAYBOX_SETTINGS=keep (the updater) skips the questions.
 settings() {
-  local api_id=${RELAYBOX_TG_API_ID:-} api_hash=${RELAYBOX_TG_API_HASH:-} pw=${RELAYBOX_WEB_PASSWORD:-} port
+  local api_id=${RELAYBOX_TG_API_ID:-} api_hash=${RELAYBOX_TG_API_HASH:-} pw port
+  pw=$(given_password)
   local title=${RELAYBOX_TG_CHANNEL_TITLE:-} backup_time=${RELAYBOX_TG_BACKUP_TIME:-}
   local cur_id='' cur_hash='' cur_title='' cur_time='' cur_pw='' default_title='Relay Box Storage' default_time='03:00'
   local asking=$HAS_TTY changed=()
   if [ "$FRESH" = no ]; then
-    if [ "${RELAYBOX_SETTINGS:-}" = keep ]; then note "Keeping your settings in $DIR/.env"; return; fi
+    if [ "${RELAYBOX_SETTINGS:-}" = keep ]; then note "Keeping your settings in $DIR/.env"; fix_short_password; return; fi
     cur_id=$(env_get TG_API_ID); cur_hash=$(env_get TG_API_HASH); cur_title=$(env_get TG_CHANNEL_TITLE)
     cur_time=$(env_get TG_BACKUP_TIME); cur_pw=$(env_get WEB_PASSWORD)
     default_title=${cur_title:-$default_title}; default_time=${cur_time:-$default_time}
@@ -320,10 +411,13 @@ settings() {
   if [ "$asking" = yes ] && [ -z "$pw" ]; then
     printf '\n'
     if [ "$FRESH" = yes ]; then
-      note 'Choose a password for the Relay Box web page.'
-      ask pw 'Password (leave empty to have a long one made up for you)' '' secret
+      note "Choose a password for the Relay Box web page (at least $MIN_PW characters)."
+      ask_password pw 'Password (leave empty to have a long one made up for you)' no
+    elif [ "${#cur_pw}" -lt "$MIN_PW" ]; then
+      warn "The current web page password is shorter than $MIN_PW characters, so the web page is locked. Choose a new one."
+      ask_password pw 'New web page password (leave empty to have one made up)' no
     else
-      ask pw 'Web page password (hidden as you type; Enter keeps the current one)' '' secret
+      ask_password pw 'Web page password (hidden as you type; Enter keeps the current one)' yes
     fi
   fi
 
@@ -343,7 +437,7 @@ settings() {
     return 0
   fi
 
-  if [ -z "$pw" ]; then pw=$(rand_text 24 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'); MADE_PASSWORD=$pw; fi
+  if [ -z "$pw" ]; then pw=$(new_password); MADE_PASSWORD=$pw; fi
   port=$(free_port)
   (
     umask 077
@@ -372,6 +466,8 @@ sign_in() {
   if signed_in; then note 'Already signed in.'; return 0; fi
   if [ "${RELAYBOX_LOGIN:-}" = no ] || [ "$HAS_TTY" != yes ]; then return 1; fi
   note 'Telegram sends a code to your Telegram app. Relay Box keeps your files in a private channel it creates.'
+  note 'Tip: use a Telegram account just for Relay Box. Its sign-in, kept on this server, can read every chat'
+  note 'of the account it belongs to, so a separate account keeps your own chats out of reach.'
   (cd "$DIR" && runuser -u "$SVC_USER" -- node scripts/login.js) </dev/tty || return 1
   signed_in
 }
@@ -388,8 +484,22 @@ Description=Relay Box: back up the file index (data/backups, keeps the newest 14
 [Service]
 Type=oneshot
 User=$SVC_USER
+Group=$SVC_USER
 WorkingDirectory=$DIR
 ExecStart=$node_bin $DIR/scripts/backup.js
+# The same limits as the Relay Box service: it may only write to its data folder.
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=$DIR/data
 EOF
   cat >"$UNIT_DIR/relaybox-backup.timer" <<EOF
 [Unit]
@@ -447,6 +557,7 @@ setup_tailscale() {
   note 'Turning on HTTPS for Relay Box in your Tailscale network (it may ask you to enable HTTPS once, with a link).'
   tailscale serve --bg "$PORT" </dev/tty >/dev/null || warn "Tailscale did not finish. Run: sudo tailscale serve --bg $PORT"
   detect_public_url
+  https_settings
 }
 
 install_caddy() {
@@ -499,17 +610,27 @@ EOF
   fi
   systemctl enable caddy >/dev/null 2>&1 || true
   systemctl reload caddy 2>/dev/null || systemctl restart caddy
-  grep -q '^RELAYBOX_DOMAIN=' "$DIR/.env" || echo "RELAYBOX_DOMAIN=$domain" >>"$DIR/.env"
+  https_settings "$domain"
   PUBLIC_URL="https://$domain"
   note "Caddy is getting an HTTPS certificate for $domain (usually under a minute)."
+}
+
+# Behind HTTPS (Caddy or Tailscale) the sign-in cookie is always Secure. Restarts Relay Box when .env changed.
+https_settings() {
+  local restart=no
+  if [ "$(env_get SECURE_COOKIES)" = '' ]; then set_env SECURE_COOKIES on; restart=yes; fi
+  if [ -n "${1:-}" ] && [ "$(env_get RELAYBOX_DOMAIN)" != "$1" ]; then set_env RELAYBOX_DOMAIN "$1"; restart=yes; fi
+  if [ "$restart" = yes ] && systemctl is-active --quiet relaybox; then systemctl restart relaybox; fi
+  return 0
 }
 
 setup_https() {
   local choice=${RELAYBOX_HTTPS:-} pick
   if [ -z "$choice" ]; then
     detect_public_url
+    if [ -n "$PUBLIC_URL" ]; then https_settings "$(awk 'NR==1 {print $1}' /etc/caddy/relaybox.caddy 2>/dev/null)"; return 0; fi
     # Ask only while no HTTPS is set up (so updates do not ask again).
-    [ -z "$PUBLIC_URL" ] && [ "$HAS_TTY" = yes ] || return 0
+    [ "$HAS_TTY" = yes ] || return 0
     step 'HTTPS'
     note 'How will you reach Relay Box?'
     note '  1) Privately, from your own devices, with Tailscale (recommended)'
@@ -521,7 +642,9 @@ setup_https() {
   case $choice in
     tailscale) step 'Setting up Tailscale'; setup_tailscale ;;
     caddy) step 'Setting up HTTPS on your domain'; setup_caddy ;;
-    none) ;;
+    none) # an update: keep what is there, and give an existing HTTPS setup its settings
+      detect_public_url
+      if [ -n "$PUBLIC_URL" ]; then https_settings "$(awk 'NR==1 {print $1}' /etc/caddy/relaybox.caddy 2>/dev/null)"; fi ;;
     *) warn "Unknown RELAYBOX_HTTPS value \"$choice\" (use tailscale, caddy or none)." ;;
   esac
 }
@@ -538,7 +661,11 @@ summary() {
     note "              ssh -L $PORT:127.0.0.1:$PORT <you>@<this server>, then open http://127.0.0.1:$PORT"
     note "              For HTTPS, run the install command again and choose Tailscale or your domain."
   fi
-  [ -n "${MADE_PASSWORD:-}" ] && note "Password:     $MADE_PASSWORD   (write it down; it is also in $DIR/.env)"
+  if [ -n "${MADE_PASSWORD:-}" ]; then
+    # Only on a terminal: an unattended install's output often ends up in logs.
+    if [ "$HAS_TTY" = yes ] && [ -t 1 ]; then note "Password:     $MADE_PASSWORD   (write it down; it is also in $DIR/.env)"
+    else note "Password:     made up for you; see it with: sudo grep WEB_PASSWORD $DIR/.env"; fi
+  fi
   note "S3 endpoint:  ${PUBLIC_URL:-http://127.0.0.1:$PORT}   (path-style, any region)"
   note "Access key:   $key"
   note "Secret key:   $secret_hint"

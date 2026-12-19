@@ -261,8 +261,30 @@ window.addEventListener('storage', (e) => {
 syncThemePicker();
 
 $('#logout').addEventListener('click', async () => {
-  await api('/api/logout', { method: 'POST' }).catch(() => {});
+  const choice = await confirmDialog({
+    title: 'Sign out?',
+    text: 'Sign out of this browser only, or of every browser and device that is signed in to Relay Box.',
+    ok: 'Sign out', alt: 'Everywhere',
+  });
+  if (!choice) return;
+  await api(choice === 'alt' ? '/api/logout?everywhere=1' : '/api/logout', { method: 'POST' }).catch(() => {});
   showLogin();
+});
+
+$('#cancel-links').addEventListener('click', async () => {
+  const ok = await confirmDialog({
+    title: 'Cancel all shared links?',
+    text: 'Every presigned download or upload link made so far stops working, even ones that have not expired. '
+      + 'Apps and tools that use your S3 keys keep working, and links made from now on work as usual.',
+    ok: 'Cancel links',
+  });
+  if (!ok) return;
+  try {
+    await api('/api/links/cancel', { method: 'POST' });
+    toast('All shared links made so far are cancelled.');
+  } catch (ex) {
+    toast(ex.message, 'error');
+  }
 });
 
 // ---------- buckets ----------

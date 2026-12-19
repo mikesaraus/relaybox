@@ -4,6 +4,10 @@ import { encryptedSize } from './crypto.js';
 
 const REQUIRED = ['TG_API_ID', 'TG_API_HASH', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'ENCRYPTION_KEY', 'WEB_PASSWORD'];
 const TELEGRAM_MAX = 4000 * 512 * 1024;
+// A presigned link holds everything needed to test guesses of S3_SECRET_KEY offline, so it must be long and random.
+export const MIN_S3_SECRET = 32;
+// Shorter web passwords lock the web page (the server still runs, so S3 and the drive keep working).
+export const MIN_WEB_PASSWORD = 12;
 
 /**
  * Load and validate configuration.
@@ -21,6 +25,9 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
     problems.push('ENCRYPTION_KEY must be exactly 64 hex characters (generate with: openssl rand -hex 32)');
   }
   if (env.TG_API_ID && !/^\d+$/.test(env.TG_API_ID)) problems.push('TG_API_ID must be a number');
+  if (env.S3_SECRET_KEY && String(env.S3_SECRET_KEY).trim().length < MIN_S3_SECRET) {
+    problems.push(`S3_SECRET_KEY must be at least ${MIN_S3_SECRET} characters (generate one with: openssl rand -base64 30)`);
+  }
 
   const port = intOr(env.PORT, 8080);
   if (!(port > 0 && port < 65536)) problems.push('PORT must be between 1 and 65535');
@@ -32,6 +39,8 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
 
   const corsOrigins = parseCorsOrigins(env.CORS_ORIGINS, problems);
   const tgBackup = parseBackup(env, problems);
+  const secureCookies = parseSwitch(env.SECURE_COOKIES, 'SECURE_COOKIES', ['auto', 'on', 'off'], 'auto', problems);
+  const allowedHosts = parseAllowedHosts(env, problems);
 
   if (problems.length) {
     throw new Error(`Invalid configuration (check your .env file):\n  - ${problems.join('\n  - ')}`);
@@ -44,6 +53,7 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
     s3SecretKey: env.S3_SECRET_KEY.trim(),
     encryptionKey: Buffer.from(env.ENCRYPTION_KEY, 'hex'),
     webPassword: env.WEB_PASSWORD,
+    webPasswordTooShort: [...env.WEB_PASSWORD].length < MIN_WEB_PASSWORD,
     port,
     host: env.HOST?.trim() || '127.0.0.1',
     dataDir: resolve(env.DATA_DIR?.trim() || './data'),
@@ -51,6 +61,8 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
     channelTitle: env.TG_CHANNEL_TITLE?.trim() || 'Relay Box Storage',
     corsOrigins,
     tgBackup,
+    secureCookies,
+    allowedHosts,
   });
 }
 
@@ -87,6 +99,27 @@ function parseCorsOrigins(value, problems) {
     else problems.push(`CORS_ORIGINS: "${raw}" must be a website address such as https://myapp.com (no path), or *`);
   }
   return [...new Set(origins)];
+}
+
+function parseSwitch(value, name, allowed, fallback, problems) {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (!v) return fallback;
+  if (allowed.includes(v)) return v;
+  problems.push(`${name} must be one of: ${allowed.join(', ')}`);
+  return fallback;
+}
+
+// Names the web page may be opened by, besides IP addresses, localhost and Tailscale (*.ts.net) names.
+// Anything else is refused, so a website cannot point its own name at this server (DNS rebinding).
+function parseAllowedHosts(env, problems) {
+  const hosts = [];
+  for (const raw of [env.RELAYBOX_DOMAIN, ...String(env.ALLOWED_HOSTS || '').split(',')]) {
+    const h = String(raw ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+    if (!h) continue;
+    if (/^[a-z0-9.-]+$/.test(h)) hosts.push(h);
+    else problems.push(`ALLOWED_HOSTS: "${raw}" must be a host name such as files.example.com`);
+  }
+  return [...new Set(hosts)];
 }
 
 function intOr(value, fallback) {

@@ -28,4 +28,6 @@ export const Errors = {
   InvalidArgument: def('InvalidArgument', 400, 'Invalid argument.'),
   EntityTooLarge: def('EntityTooLarge', 413, 'Your proposed upload exceeds the maximum allowed size.'),
   MethodNotAllowed: def('MethodNotAllowed', 405, 'The specified method is not allowed against this resource.'),
+  RequestTimeout: def('RequestTimeout', 408, 'The request body was not sent in time.'),
+  TooManyAttempts: def('TooManyAttempts', 429, 'Too many wrong passwords. Try again later.'),
 };

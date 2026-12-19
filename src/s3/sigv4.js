@@ -61,14 +61,14 @@ function parseCredential(cred) {
  * Verify a request's SigV4 signature. Throws S3Error on failure.
  * @returns {{payloadHash: string, accessKey: string, scope: string, signingKey: Buffer, signature: string, amzDate: string}}
  */
-export function verifySigV4(req, { accessKey, secretKey, now = new Date() }) {
+export function verifySigV4(req, { accessKey, secretKey, now = new Date(), presignedNotBefore = null }) {
   const auth = req.headers.authorization || '';
   if (auth.startsWith('AWS ') || /(^|[?&])AWSAccessKeyId=/.test(req.url)) {
     throw Errors.AccessDenied('Signature Version 2 is not supported. Configure your client to use SigV4.');
   }
   const query = parseQuery(req.url);
   const path = req.url.split('?')[0] || '/';
-  let credential, signedHeaders, signature, amzDate, payloadHash;
+  let credential, signedHeaders, signature, amzDate, payloadHash, signedAt;
   const presigned = !auth;
 
   if (!presigned) {
@@ -97,6 +97,7 @@ export function verifySigV4(req, { accessKey, secretKey, now = new Date() }) {
     const expires = Number(q['X-Amz-Expires']);
     if (!Number.isInteger(expires) || expires < 1 || expires > MAX_EXPIRES) throw Errors.AccessDenied('X-Amz-Expires is invalid.');
     const date = parseAmzDate(amzDate);
+    signedAt = date.getTime();
     if (now < date.getTime() - MAX_SKEW_MS) throw Errors.AccessDenied('Request is not valid yet.');
     if (now > date.getTime() + expires * 1000) throw Errors.AccessDenied('Request has expired.');
   }
@@ -132,6 +133,10 @@ export function verifySigV4(req, { accessKey, secretKey, now = new Date() }) {
   const a = Buffer.from(expected);
   const b = Buffer.from(String(signature));
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw Errors.SignatureDoesNotMatch();
+  // Checked after the signature, so only a holder of a genuine link learns that it was cancelled.
+  if (presigned && presignedNotBefore && signedAt < presignedNotBefore) {
+    throw Errors.AccessDenied('This link was cancelled. Ask for a new one.');
+  }
 
   return { payloadHash, accessKey, scope: cred.scope, signingKey, signature, amzDate };
 }

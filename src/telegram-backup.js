@@ -2,17 +2,55 @@
 // It runs inside the server, on the server's own Telegram connection: a second program using the same
 // sign-in at the same time can make Telegram cancel it (AUTH_KEY_DUPLICATED).
 //
-// What is sent: a gzip of a consistent snapshot of relaybox.db, not encrypted. It holds file names,
-// folders, sizes and per-file salts, but not ENCRYPTION_KEY, so it cannot unlock the files on its own.
+// What is sent: a consistent snapshot of relaybox.db, gzipped and then encrypted (AES-256-GCM, with a key
+// derived from ENCRYPTION_KEY), so Telegram never sees file names, folders or sizes. Restore it with
+// `npm run restore -- <file>`, which needs the same ENCRYPTION_KEY.
 // The Telegram sign-in (session.txt) and .env are never sent.
 import { createReadStream, createWriteStream, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { createGzip } from 'node:zlib';
+import { createGunzip, createGzip } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { snapshotDatabase } from './db.js';
+import { createDecryptStream, createEncryptStream, deriveKey, newSalt } from './crypto.js';
 
-export const BACKUP_NAME = /^relaybox-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.db\.gz$/;
+// Backups made before they were encrypted end in .db.gz; they are still recognised (and pruned).
+export const BACKUP_NAME = /^relaybox-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.db\.gz(\.enc)?$/;
+// An encrypted backup: these 4 bytes, a 16-byte salt, then the gzip in the block format of crypto.js.
+export const BACKUP_MAGIC = Buffer.from('RBK1');
+const backupKey = (masterKey, salt) => deriveKey(masterKey, salt, 'relaybox-backup');
+
+/** Write the encrypted form of the file at `source` (any bytes) to `target`. */
+export async function encryptBackupFile(masterKey, source, target) {
+  const salt = newSalt();
+  const out = createWriteStream(target, { mode: 0o600 });
+  out.write(Buffer.concat([BACKUP_MAGIC, salt]));
+  await pipeline(createReadStream(source), createGzip({ level: 9 }), createEncryptStream(backupKey(masterKey, salt)), out);
+}
+
+/**
+ * Turn a backup file back into a database file: encrypted (.db.gz.enc), older plain gzip (.db.gz), or a
+ * plain database copy (data/backups/*.db). Throws when the key is wrong or the file is damaged.
+ */
+export async function decodeBackupFile(masterKey, source, target) {
+  const head = await readHead(source, BACKUP_MAGIC.length + 16);
+  const out = createWriteStream(target, { mode: 0o600 });
+  if (head.subarray(0, 4).equals(BACKUP_MAGIC)) {
+    const salt = head.subarray(4, 20);
+    await pipeline(createReadStream(source, { start: 20 }), createDecryptStream(backupKey(masterKey, salt)), createGunzip(), out);
+  } else if (head[0] === 0x1f && head[1] === 0x8b) {
+    await pipeline(createReadStream(source), createGunzip(), out);
+  } else {
+    await pipeline(createReadStream(source), out);
+  }
+}
+
+async function readHead(path, n) {
+  const parts = [];
+  let len = 0;
+  for await (const chunk of createReadStream(path, { start: 0, end: n - 1 })) { parts.push(chunk); len += chunk.length; }
+  return Buffer.concat(parts, len);
+}
 const LAST_RUN = 'tg_backup_last_run';
 
 /** The most recent scheduled time (local) at or before now. */
@@ -42,9 +80,10 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
  * Snapshot, compress and send the file index to target, then keep only the newest `keep` backups there.
  * target: { send(path, name, caption) -> id, list() -> [{ id, name }], remove(ids), title }
  */
-export async function runTelegramBackup({ db, dataDir, tmpDir, target, keep, now = new Date() }) {
+export async function runTelegramBackup({ db, dataDir, tmpDir, target, keep, masterKey, now = new Date() }) {
+  if (!masterKey) throw new Error('runTelegramBackup needs the master key: backups are encrypted.');
   const stamp = now.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/:/g, '-');
-  const name = `relaybox-${stamp}.db.gz`;
+  const name = `relaybox-${stamp}.db.gz.enc`;
   const snapshot = join(tmpDir, `backup-${stamp}.db`);
   const packed = join(tmpDir, name);
   try {
@@ -57,12 +96,12 @@ export async function runTelegramBackup({ db, dataDir, tmpDir, target, keep, now
     } finally {
       copy.close();
     }
-    await pipeline(createReadStream(snapshot), createGzip({ level: 9 }), createWriteStream(packed));
+    await encryptBackupFile(masterKey, snapshot, packed);
     const when = now.toISOString().replace('T', ' ').replace(/:\d{2}\.\d{3}Z$/, ' UTC');
     const caption = [
       `Relay Box backup, ${when}`,
       `${plural(totals.files, 'file')} in ${plural(totals.buckets, 'bucket')}, ${formatSize(totals.bytes)}`,
-      'To restore: unzip it, save it as data/relaybox.db, and restart Relay Box.',
+      'Encrypted with your ENCRYPTION_KEY. To restore: stop Relay Box, run npm run restore -- <this file>, and start it again.',
     ].join('\n');
     await target.send(packed, name, caption);
     db.setSetting(LAST_RUN, now.toISOString());

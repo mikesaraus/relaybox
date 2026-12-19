@@ -144,6 +144,7 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .connect { padding: 14px 12px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); display: grid; gap: 8px; }
 .connect h2 { color: var(--ink); font-size: 13px; }
 .connect-help { font-size: 12.5px; color: var(--muted); }
+.connect-action { justify-self: start; margin-left: -10px; }
 .kv { margin: 2px 0 0; display: grid; gap: 7px; }
 .kv > div { display: grid; gap: 2px; }
 .kv dt { font-size: 12px; color: var(--muted); }

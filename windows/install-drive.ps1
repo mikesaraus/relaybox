@@ -116,6 +116,13 @@ param(
     if (-not $asset) { throw 'Could not find the WinFsp installer. Install it from https://winfsp.dev/rel/ and run this again.' }
     $msi = Join-Path $env:TEMP $asset.name
     Invoke-WebRequest $asset.browser_download_url -OutFile $msi -UseBasicParsing
+    # Run it only when Windows confirms it is signed, unchanged, by a trusted publisher.
+    $signature = Get-AuthenticodeSignature $msi
+    if ($signature.Status -ne 'Valid') {
+      Remove-Item $msi -Force -ErrorAction SilentlyContinue
+      throw "The WinFsp download is not validly signed ($($signature.Status)), so it was not run. Install WinFsp from https://winfsp.dev/rel/ and run this again."
+    }
+    Write-Note "WinFsp installer signed by: $($signature.SignerCertificate.GetNameInfo('SimpleName', $false))"
     Write-Note 'Windows will ask you to allow the WinFsp installer.'
     try {
       Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/passive', '/norestart') -Verb RunAs -Wait
@@ -127,12 +134,39 @@ param(
     if (-not (Test-WinFsp)) { throw 'WinFsp did not install. Install it from https://winfsp.dev/rel/ and run this again.' }
   }
 
+  # rclone comes from downloads.rclone.org and is checked against the checksums rclone publishes with the
+  # same version on GitHub: a change on either site alone is caught.
+  # The drive keeps copies of recently used files in its cache folder, decrypted (Telegram only ever gets the
+  # encrypted pieces). Encrypt that folder for this Windows account with EFS where Windows offers it
+  # (Pro, Enterprise, Education); elsewhere, say so, so BitLocker or Device Encryption can cover it.
+  function Protect-CacheFolder([string]$cache) {
+    New-Item -ItemType Directory -Force $cache | Out-Null
+    $r = Invoke-Native 'cipher.exe' @('/e', '/s:' + $cache)
+    if ($r.Code -eq 0) { Write-Note 'The drive cache is encrypted for your Windows account (EFS).'; return }
+    Write-Warn "The drive keeps recently used files, decrypted, in $cache for up to an hour."
+    Write-Warn 'This Windows edition cannot encrypt that folder on its own: turn on BitLocker or Device Encryption'
+    Write-Warn '(Settings > Privacy & security > Device encryption) so nobody can read it from the disk.'
+  }
+
   function Install-Rclone {
     $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'ARM64' { 'arm64' } 'AMD64' { 'amd64' } default { '386' } }
     $zip = Join-Path $env:TEMP "relaybox-rclone-$PID.zip"
     $unpacked = Join-Path $env:TEMP "relaybox-rclone-$PID"
     try {
-      Invoke-WebRequest "https://downloads.rclone.org/rclone-current-windows-$arch.zip" -OutFile $zip -UseBasicParsing
+      $release = Invoke-RestMethod 'https://api.github.com/repos/rclone/rclone/releases/latest' -UseBasicParsing -Headers @{ 'User-Agent' = 'relaybox-installer' }
+      $version = "$($release.tag_name)"
+      if ($version -notmatch '^v\d+\.\d+\.\d+$') { throw 'Could not find the latest rclone version.' }
+      $name = "rclone-$version-windows-$arch.zip"
+      $sumsAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
+      if (-not $sumsAsset) { throw 'rclone published no checksums for its latest version; try again later.' }
+      $sums = (Invoke-WebRequest $sumsAsset.browser_download_url -UseBasicParsing).Content
+      if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+      $line = ($sums -split "`n") | Where-Object { $_.Trim().EndsWith("  $name") -or $_.Trim().EndsWith(" $name") } | Select-Object -First 1
+      if (-not $line) { throw "rclone's checksums do not list $name." }
+      $expected = ($line.Trim() -split '\s+')[0].ToLower()
+      Invoke-WebRequest "https://downloads.rclone.org/$version/$name" -OutFile $zip -UseBasicParsing
+      $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+      if ($actual -ne $expected) { throw 'The rclone download does not match its published checksum, so it was not used. Try again.' }
       Expand-Archive $zip -DestinationPath $unpacked -Force
       $exe = Get-ChildItem $unpacked -Recurse -Filter 'rclone.exe' | Select-Object -First 1
       if (-not $exe) { throw 'The rclone download did not contain rclone.exe.' }
@@ -233,7 +267,8 @@ $argv = @(
   '--volname', $s.label,
   '--vfs-cache-mode', 'full',
   '--vfs-cache-max-size', $s.cacheSize,
-  '--vfs-cache-max-age', '24h',
+  # Recently opened files are kept, decrypted, in the cache folder; an hour keeps that window short.
+  '--vfs-cache-max-age', '1h',
   '--cache-dir', (Join-Path $dir 'cache'),
   '--dir-cache-time', '30s',
   '--log-file', $log,
@@ -305,6 +340,7 @@ $argv = @(
 
     Write-Step 'Connecting to Relay Box'
     New-Item -ItemType Directory -Force $DriveDir | Out-Null
+    Protect-CacheFolder (Join-Path $DriveDir 'cache')
     Write-RcloneConfig $ConfFile $ep $key $Region
     $problem = Test-RelayBox $secret
     if ($problem) { throw "$problem Nothing else was changed; run this again to retry." }

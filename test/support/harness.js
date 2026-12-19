@@ -36,7 +36,8 @@ export async function startServer(opts = {}) {
   const config = {
     s3AccessKey: TEST_CREDS.accessKeyId,
     s3SecretKey: TEST_CREDS.secretAccessKey,
-    webPassword: TEST_PASSWORD,
+    webPassword: opts.webPassword ?? TEST_PASSWORD,
+    webPasswordTooShort: [...(opts.webPassword ?? TEST_PASSWORD)].length < 12,
     encryptionKey: h.masterKey,
     dataDir: h.dataDir,
     corsOrigins: opts.corsOrigins || [],

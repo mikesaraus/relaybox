@@ -6,6 +6,7 @@
     "start": "node src/main.js",
     "login": "node scripts/login.js",
     "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
     "release": "node scripts/release.js",
     "test": "node --test test/"
   },

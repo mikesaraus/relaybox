@@ -7,7 +7,10 @@ import { readLimited } from '../body.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Errors, S3Error } from '../errors.js';
 import { parseRange } from '../s3/router.js';
-import { login, isAuthed, sessionCookie, clearCookie } from './auth.js';
+import { createSessions, sessionCookie, clearCookies } from './auth.js';
+import { createLoginThrottle } from './throttle.js';
+import { clientAddress, hstsHeaders } from './security.js';
+import { MIN_WEB_PASSWORD } from '../config.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../../public/', import.meta.url));
 const STATIC = {
@@ -21,39 +24,52 @@ const STATIC = {
 const PAGE_CSP = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const INLINE_SAFE = /^(image\/(png|jpeg|gif|webp|avif|bmp)|video\/[\w.+-]+|audio\/[\w.+-]+|application\/pdf|text\/plain)$/;
 const MAX_JSON = 1024 * 1024;
+const MAX_LOGIN_JSON = 4096;
+// The login body is read before the sender is known, so it must arrive quickly (see readLimited).
+const LOGIN_BODY_MS = 10_000;
 
-export async function handleWeb(req, res, { config, storage, log = console }) {
+/** Sessions and the login throttle for one server (createServer makes it once). */
+export function createWebState({ config, storage }) {
+  return { sessions: createSessions({ db: storage.db, config }), throttle: createLoginThrottle() };
+}
+
+const stateFor = new WeakMap();
+function webState(config, storage) {
+  let s = stateFor.get(storage);
+  if (!s) stateFor.set(storage, (s = createWebState({ config, storage })));
+  return s;
+}
+
+export async function handleWeb(req, res, { config, storage, log = console, web = webState(config, storage) }) {
   const url = new URL(req.url, 'http://local');
   const path = url.pathname;
+  for (const [k, v] of Object.entries(hstsHeaders(req, config))) res.setHeader(k, v);
 
   if (!path.startsWith('/api/')) return serveStatic(req, res, path);
 
+  const { sessions, throttle } = web;
   try {
     if (req.method !== 'GET' && req.method !== 'HEAD' && !sameOrigin(req)) {
       return json(res, 403, { error: 'Forbidden', message: 'Cross-site request refused.' });
     }
-    if (path === '/api/login' && req.method === 'POST') {
-      const { password } = await readJson(req);
-      const token = login(password, config);
-      if (!token) {
-        await sleep(400);
-        return json(res, 401, { error: 'Unauthorized', message: 'That password is not correct.' });
-      }
-      res.writeHead(204, { 'Set-Cookie': sessionCookie(token, req) }).end();
-      return;
-    }
+    if (path === '/api/login' && req.method === 'POST') return await handleLogin(req, res, { config, sessions, throttle, log });
     if (path === '/api/logout' && req.method === 'POST') {
-      res.writeHead(204, { 'Set-Cookie': clearCookie() }).end();
+      // "Everywhere" ends every session, so only a signed-in browser may ask for it.
+      if (url.searchParams.get('everywhere') === '1' && sessions.isAuthed(req)) sessions.endAll();
+      else sessions.end(req);
+      res.writeHead(204, { 'Set-Cookie': clearCookies(req, config) }).end();
       return;
     }
-    if (!isAuthed(req, config)) return json(res, 401, { error: 'Unauthorized', message: 'Sign in to continue.' });
+    if (!sessions.isAuthed(req)) return json(res, 401, { error: 'Unauthorized', message: 'Sign in to continue.' });
 
     const p = Object.fromEntries(url.searchParams);
     switch (`${req.method} ${path}`) {
       case 'GET /api/session':
         return json(res, 200, { ok: true });
       case 'GET /api/info':
-        return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1' });
+        return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1', linksCancelledBefore: storage.presignedNotBefore() });
+      case 'POST /api/links/cancel':
+        return json(res, 200, { cancelledBefore: storage.cancelPresignedLinks() });
       case 'GET /api/buckets':
         return json(res, 200, { buckets: storage.bucketStats() });
       case 'POST /api/buckets': {
@@ -118,6 +134,33 @@ export async function handleWeb(req, res, { config, storage, log = console }) {
   } finally {
     if (!req.complete) req.resume();
   }
+}
+
+async function handleLogin(req, res, { config, sessions, throttle, log }) {
+  const client = clientAddress(req);
+  const wait = throttle.wait(client);
+  if (wait > 0) {
+    // Not read: the request is refused whatever it says. The server closes the connection after answering.
+    const minutes = Math.ceil(wait / 60_000);
+    res.setHeader('Retry-After', String(Math.ceil(wait / 1000)));
+    throw Errors.TooManyAttempts(`Too many wrong passwords. Try again in ${minutes === 1 ? 'a minute' : `${minutes} minutes`}.`);
+  }
+  const { password } = await readJson(req, { max: MAX_LOGIN_JSON, timeoutMs: LOGIN_BODY_MS });
+  if (config.webPasswordTooShort) {
+    log.warn?.(`Web sign-in refused: WEB_PASSWORD is shorter than ${MIN_WEB_PASSWORD} characters.`);
+    return json(res, 403, {
+      error: 'WeakPassword',
+      message: `The web page is locked because its password is shorter than ${MIN_WEB_PASSWORD} characters. `
+        + 'Set a longer WEB_PASSWORD in .env (or run the install command again) and restart Relay Box.',
+    });
+  }
+  if (!sessions.checkPassword(password)) {
+    throttle.failed(client);
+    await sleep(400);
+    return json(res, 401, { error: 'Unauthorized', message: 'That password is not correct.' });
+  }
+  throttle.succeeded(client);
+  res.writeHead(204, { 'Set-Cookie': sessionCookie(sessions.create(), req, config) }).end();
 }
 
 // One pass over everything under `prefix`: direct files are listed, deeper keys roll up into their
@@ -212,9 +255,12 @@ async function download(req, res, storage, p) {
   const info = storage.headObject(p.bucket, p.key);
   const range = parseRange(req.headers.range, info.size);
   const name = info.key.split('/').filter(Boolean).pop() || 'download';
-  const inline = p.inline === '1';
   let type = info.contentType;
   if (/^text\//.test(type) || !INLINE_SAFE.test(type)) type = /^text\/|json|xml|javascript|svg/.test(type) ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+  // A PDF cannot be sandboxed (browsers refuse to show it), so it is shown inline only inside the web
+  // page's own preview frame. Opened any other way (a link, a new tab) it is downloaded instead.
+  const dest = req.headers['sec-fetch-dest'];
+  const inline = p.inline === '1' && (type !== 'application/pdf' || dest === undefined || ['iframe', 'embed', 'object'].includes(dest));
   const headers = {
     'Content-Type': type,
     'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${rfc5987(name)}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"`,
@@ -223,9 +269,12 @@ async function download(req, res, storage, p) {
     'Last-Modified': info.lastModified.toUTCString(),
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, no-cache',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Frame-Options': 'SAMEORIGIN',
   };
-  // Stored files never run script in this origin (Chrome's PDF viewer refuses sandboxed documents).
-  if (type !== 'application/pdf') headers['Content-Security-Policy'] = 'sandbox';
+  // Stored files never run script in this origin. Chrome's PDF viewer refuses sandboxed documents, so a
+  // PDF only gets frame-ancestors: no other website can frame it.
+  headers['Content-Security-Policy'] = type === 'application/pdf' ? "frame-ancestors 'self'" : "sandbox; frame-ancestors 'self'";
   const { stream, start, end } = await storage.getObject(p.bucket, p.key, range || undefined);
   if (range) {
     res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end - 1}/${info.size}`, 'Content-Length': end - start });
@@ -248,6 +297,7 @@ async function serveStatic(req, res, path) {
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
     'Content-Security-Policy': PAGE_CSP,
   });
   res.end(req.method === 'HEAD' ? undefined : body);
@@ -263,8 +313,8 @@ function sameOrigin(req) {
   }
 }
 
-async function readJson(req) {
-  const body = await readLimited(req, MAX_JSON, req.headers['content-length']);
+async function readJson(req, { max = MAX_JSON, timeoutMs = 0 } = {}) {
+  const body = await readLimited(req, max, req.headers['content-length'], { timeoutMs });
   try {
     return JSON.parse(body.toString('utf8') || '{}');
   } catch {

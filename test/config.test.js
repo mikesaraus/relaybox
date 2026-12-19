@@ -8,9 +8,9 @@ const valid = () => ({
   TG_API_ID: '12345',
   TG_API_HASH: 'abcdef',
   S3_ACCESS_KEY: 'AKIDTEST',
-  S3_SECRET_KEY: 'secret',
+  S3_SECRET_KEY: 's'.repeat(40),
   ENCRYPTION_KEY: 'a'.repeat(64),
-  WEB_PASSWORD: 'pw',
+  WEB_PASSWORD: 'a long web password',
 });
 
 test('missing config lists every required name', () => {
@@ -45,6 +45,32 @@ test('CORS is off unless CORS_ORIGINS lists websites', () => {
   const c = loadConfig({ ...valid(), CORS_ORIGINS: ' https://myapp.com , https://WWW.MyApp.com/ ,http://localhost:3000' }, { envFile: null });
   assert.deepEqual(c.corsOrigins, ['https://myapp.com', 'https://www.myapp.com', 'http://localhost:3000']);
   assert.deepEqual(loadConfig({ ...valid(), CORS_ORIGINS: '*' }, { envFile: null }).corsOrigins, ['*']);
+});
+
+test('S3_SECRET_KEY must be long enough to resist offline guessing from a presigned link', () => {
+  assert.throws(() => loadConfig({ ...valid(), S3_SECRET_KEY: 'b' }, { envFile: null }), /S3_SECRET_KEY must be at least 32/);
+  assert.throws(() => loadConfig({ ...valid(), S3_SECRET_KEY: 'x'.repeat(31) }, { envFile: null }), /S3_SECRET_KEY/);
+  assert.equal(loadConfig({ ...valid(), S3_SECRET_KEY: 'x'.repeat(32) }, { envFile: null }).s3SecretKey.length, 32);
+});
+
+test('a short WEB_PASSWORD is flagged (it locks the web page) without stopping the server', () => {
+  assert.equal(loadConfig(valid(), { envFile: null }).webPasswordTooShort, false);
+  assert.equal(loadConfig({ ...valid(), WEB_PASSWORD: '1' }, { envFile: null }).webPasswordTooShort, true);
+  assert.equal(loadConfig({ ...valid(), WEB_PASSWORD: 'x'.repeat(11) }, { envFile: null }).webPasswordTooShort, true);
+  assert.equal(loadConfig({ ...valid(), WEB_PASSWORD: 'x'.repeat(12) }, { envFile: null }).webPasswordTooShort, false);
+});
+
+test('ALLOWED_HOSTS and RELAYBOX_DOMAIN name the hosts the web page answers to', () => {
+  assert.deepEqual(loadConfig(valid(), { envFile: null }).allowedHosts, []);
+  const c = loadConfig({ ...valid(), RELAYBOX_DOMAIN: 'Files.Example.com', ALLOWED_HOSTS: 'nas, https://box.lan:8080/ ,files.example.com' }, { envFile: null });
+  assert.deepEqual(c.allowedHosts, ['files.example.com', 'nas', 'box.lan']);
+  assert.throws(() => loadConfig({ ...valid(), ALLOWED_HOSTS: 'bad host!' }, { envFile: null }), /ALLOWED_HOSTS/);
+});
+
+test('SECURE_COOKIES is auto, on or off', () => {
+  assert.equal(loadConfig(valid(), { envFile: null }).secureCookies, 'auto');
+  assert.equal(loadConfig({ ...valid(), SECURE_COOKIES: 'ON' }, { envFile: null }).secureCookies, 'on');
+  assert.throws(() => loadConfig({ ...valid(), SECURE_COOKIES: 'maybe' }, { envFile: null }), /SECURE_COOKIES/);
 });
 
 test('CORS_ORIGINS entries must be plain website addresses', () => {

@@ -1,5 +1,5 @@
 // Production entry point: npm start
-import { mkdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
@@ -7,6 +7,10 @@ import { Storage } from './storage.js';
 import { TelegramBackend } from './backends/telegram.js';
 import { createServer } from './server.js';
 import { createBackupSchedule, lastBackupRun, runTelegramBackup } from './telegram-backup.js';
+
+// Everything Relay Box writes (the file index, the Telegram sign-in, temporary chunks, backups) is for
+// its own user only.
+process.umask(0o077);
 
 let config;
 try {
@@ -16,6 +20,12 @@ try {
   process.exit(1);
 }
 
+mkdirSync(config.dataDir, { recursive: true });
+try { chmodSync(config.dataDir, 0o700); } catch { /* not ours to change (or Windows): leave it */ }
+if (config.webPasswordTooShort) {
+  console.warn('WARNING: WEB_PASSWORD is shorter than 12 characters, so the web page is locked (S3 and the drive still work).\n'
+    + '         Set a longer one in .env, or run the install command again, then restart Relay Box.');
+}
 const tmpDir = join(config.dataDir, 'tmp');
 rmSync(tmpDir, { recursive: true, force: true }); // leftovers from an interrupted run
 mkdirSync(tmpDir, { recursive: true });
@@ -46,7 +56,7 @@ const backups = config.tgBackup.enabled
     time: config.tgBackup,
     lastRun: () => lastBackupRun(db),
     run: async () => runTelegramBackup({
-      db, dataDir: config.dataDir, tmpDir, target: await backend.backupTarget(), keep: config.tgBackup.keep,
+      db, dataDir: config.dataDir, tmpDir, target: await backend.backupTarget(), keep: config.tgBackup.keep, masterKey: config.encryptionKey,
     }),
   }).start()
   : null;

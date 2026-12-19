@@ -21,7 +21,9 @@ export async function handleS3(req, res, { storage, config, log = console }) {
   res.setHeader('Server', 'Relay Box');
   const rawPath = req.url.split('?')[0];
   try {
-    const { payloadHash } = verifySigV4(req, { accessKey: config.s3AccessKey, secretKey: config.s3SecretKey });
+    const { payloadHash } = verifySigV4(req, {
+      accessKey: config.s3AccessKey, secretKey: config.s3SecretKey, presignedNotBefore: storage.presignedNotBefore(),
+    });
     const ctx = parseTarget(req, payloadHash);
     await route(ctx, req, res, storage);
   } catch (err) {

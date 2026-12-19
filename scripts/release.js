@@ -1,23 +1,43 @@
-// Builds the release files in dist/: relaybox.zip, relaybox.tar.gz and SHA256SUMS.
+// Builds the release files in dist/: relaybox.zip, relaybox.tar.gz, SHA256SUMS and SHA256SUMS.sig.
 // They hold what is needed to run Relay Box with Node.js 26 or newer: the server, the web page, the
 // sign-in and backup scripts, the Windows installer and the production packages. No tests, Docker files
 // or development tools. The packages are plain JavaScript, so one release runs on Linux, macOS and Windows.
+// SHA256SUMS is signed (Ed25519) with the release signing key, which never leaves the maintainer's computer:
+// RELAYBOX_SIGNING_KEY names the key file, default ~/.config/relaybox/release-signing-key.pem. The installers
+// and updaters hold RELEASE_PUBLIC_KEY and refuse a download whose signature or checksum does not match.
 //   npm run release
-import { cpSync, mkdirSync, readFileSync, readdirSync, lstatSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { basename, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeZip, writeTarGz } from './archive.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+// The public half of the release signing key (Ed25519, JWK "x"). deploy/install.sh, deploy/update.sh,
+// windows/install.ps1 and windows/update.ps1 hold the same value (a test checks it).
+export const RELEASE_PUBLIC_KEY = '9zwLpxzOLHJ61SGn1U7MCWMg7CzX-L5nGZpLKo1i6eU';
+const DEFAULT_KEY_FILE = join(homedir(), '.config', 'relaybox', 'release-signing-key.pem');
+
+/** The release signing key, checked against RELEASE_PUBLIC_KEY so a release is never signed with another key. */
+export function loadSigningKey(file = process.env.RELAYBOX_SIGNING_KEY || DEFAULT_KEY_FILE, publicKey = RELEASE_PUBLIC_KEY) {
+  if (!existsSync(file)) {
+    throw new Error(`No release signing key at ${file}. Releases must be signed: restore the key from your backup, `
+      + 'or set RELAYBOX_SIGNING_KEY to where it is.');
+  }
+  const key = createPrivateKey(readFileSync(file));
+  const x = createPublicKey(key).export({ format: 'jwk' }).x;
+  if (x !== publicKey) throw new Error(`The key in ${file} is not the release signing key the installers trust (${publicKey}).`);
+  return key;
+}
 const INCLUDE = [
-  'src', 'public', 'windows', 'scripts/login.js', 'scripts/backup.js',
+  'src', 'public', 'windows', 'scripts/login.js', 'scripts/backup.js', 'scripts/restore.js',
   'deploy/relaybox.service', 'deploy/install.sh', 'deploy/uninstall.sh', 'deploy/update.sh', 'docs/DEPLOY.md', '.env.example', 'README.md', 'LICENSE', 'licenses',
 ];
 // Standard texts in licenses/, for bundled packages that ship no license file of their own.
 const STANDARD_TEXT = { MIT: 'licenses/MIT.txt', 'GPL-3.0': 'licenses/GPL-3.0.txt', 'GPL-3.0-only': 'licenses/GPL-3.0.txt', 'GPL-3.0-or-later': 'licenses/GPL-3.0.txt' };
-const SHIPPED_SCRIPTS = ['start', 'login', 'backup'];
+const SHIPPED_SCRIPTS = ['start', 'login', 'backup', 'restore'];
 
 function npmInstall(dir) {
   const r = spawnSync('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], {
@@ -98,7 +118,8 @@ function thirdPartyNotices(stage) {
  * @param {{outDir?: string, installDeps?: (dir: string) => void | Promise<void>, log?: (msg: string) => void}} opts
  * @returns {Promise<{version: string, files: string[]}>}
  */
-export async function buildRelease({ outDir = join(ROOT, 'dist'), installDeps = npmInstall, log = console.log } = {}) {
+export async function buildRelease({ outDir = join(ROOT, 'dist'), installDeps = npmInstall, log = console.log, signingKey = null } = {}) {
+  const key = signingKey || loadSigningKey();
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const top = `relaybox-${pkg.version}`;
   const stage = join(outDir, top);
@@ -131,8 +152,10 @@ export async function buildRelease({ outDir = join(ROOT, 'dist'), installDeps = 
       writeFileSync(join(outDir, name), buf);
       sums.push(`${createHash('sha256').update(buf).digest('hex')}  ${name}`);
     }
-    writeFileSync(join(outDir, 'SHA256SUMS'), `${sums.join('\n')}\n`);
-    return { version: pkg.version, files: [...Object.keys(outputs), 'SHA256SUMS'].map((n) => join(outDir, n)) };
+    const sumsText = Buffer.from(`${sums.join('\n')}\n`);
+    writeFileSync(join(outDir, 'SHA256SUMS'), sumsText);
+    writeFileSync(join(outDir, 'SHA256SUMS.sig'), `${sign(null, sumsText, key).toString('base64')}\n`);
+    return { version: pkg.version, files: [...Object.keys(outputs), 'SHA256SUMS', 'SHA256SUMS.sig'].map((n) => join(outDir, n)) };
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

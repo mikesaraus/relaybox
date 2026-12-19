@@ -167,10 +167,13 @@ test('the saved theme is applied by a blocking script in <head>, before the page
   assert.deepEqual([...picker[1].matchAll(/data-theme-value="(\w+)"/g)].map((m) => m[1]), ['system', 'light', 'dark']);
 });
 
-test('logout clears the session', async () => {
+test('logout ends the session on the server, so a copied cookie stops working', async () => {
   const r = await api('/api/logout', { method: 'POST' });
   assert.equal(r.status, 204);
   assert.match(r.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await api('/api/buckets')).status, 401, 'the old cookie is refused');
+  const ok = await api('/api/login', { method: 'POST', body: { password: TEST_PASSWORD }, auth: false });
+  cookie = ok.headers.get('set-cookie').split(';')[0];
 });
 
 test('the S3 panel offers a region picker that defaults to us-east-1', async () => {

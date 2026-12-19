@@ -22,6 +22,7 @@ export function backupDatabase(dataDir, { keep = 14, now = new Date() } = {}) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.umask(0o077); // backups are for this user only
   if (existsSync('.env')) process.loadEnvFile('.env');
   const dataDir = resolve(process.env.DATA_DIR || './data');
   try {

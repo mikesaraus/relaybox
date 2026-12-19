@@ -74,7 +74,8 @@ Don't start the old copy again afterwards. Starting fresh? Skip this.
 curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo bash
 ```
 
-It installs the latest release into `/opt/relaybox` (checking its checksum) and asks, in order:
+It installs the latest release into `/opt/relaybox` (checking its signature, so a tampered download is
+refused) and asks, in order:
 
 1. **Node.js 26**, if it is missing: answer yes and it installs it.
 2. **Settings** (skipped when you copied a `.env`):
@@ -82,12 +83,14 @@ It installs the latest release into `/opt/relaybox` (checking its checksum) and 
    - the **channel name**: press Enter to keep `Relay Box Storage`, or type your own;
    - the **backup time** for the daily backup to Telegram: press Enter to keep `03:00`. It shows the
      server's current time and time zone (often UTC on a VPS), so you can pick a quiet hour;
-   - a **web password**: leave it empty and a long one is made up for you.
+   - a **web password** of at least 12 characters: leave it empty and a long one is made up for you.
 
    It makes up the S3 keys and the encryption key itself, and saves everything in
    `/opt/relaybox/.env`, readable only by Relay Box and root.
 3. **Telegram sign-in** (skipped when you copied `data`): your phone number in international format
-   (`+63…`), the code Telegram sends you, and your two-step password if you have one.
+   (`+63…`), the code Telegram sends you, and your two-step password if you have one. Consider a
+   Telegram account used only for Relay Box: the sign-in it keeps on the server can read every chat of
+   that account.
 4. **HTTPS**, how you will reach it:
 
    | | 1) Tailscale (recommended) | 2) Your own domain | 3) Not now |
@@ -103,8 +106,8 @@ It installs the latest release into `/opt/relaybox` (checking its checksum) and 
      provider has its own firewall panel, open ports **80** and **443** there too.
    - **Not now:** run the install command again later to choose.
 
-At the end it prints your **web address**, the **password** (if it made one up), the **S3 endpoint**
-and the **access key**. Show the secret key with `sudo grep S3_SECRET_KEY /opt/relaybox/.env`.
+At the end it prints your **web address**, the **password** (if it made one up; on an unattended install
+it says where to find it instead), the **S3 endpoint** and the **access key**. Show the secret key with `sudo grep S3_SECRET_KEY /opt/relaybox/.env`.
 
 It also sets up:
 
@@ -140,13 +143,14 @@ curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/ins
 | `RELAYBOX_TG_API_ID`, `RELAYBOX_TG_API_HASH` | Telegram API keys (new installs) |
 | `RELAYBOX_TG_CHANNEL_TITLE` | Name of the storage channel (default `Relay Box Storage`) |
 | `RELAYBOX_TG_BACKUP_TIME` | Time of the daily backup to Telegram, 24-hour clock (default `03:00`) |
-| `RELAYBOX_WEB_PASSWORD` | Web password (default: made up) |
+| `RELAYBOX_WEB_PASSWORD_FILE` | A file holding the web password, at least 12 characters (default: made up) |
+| `RELAYBOX_WEB_PASSWORD` | The same, given directly; it shows up in the process list and shell history, so prefer the file |
 | `RELAYBOX_HTTPS` | `tailscale`, `caddy` or `none` |
 | `RELAYBOX_DOMAIN` | Your domain, with `RELAYBOX_HTTPS=caddy` |
 | `RELAYBOX_LOGIN=no` | Skip the Telegram sign-in (do it later, see [Troubleshooting](#troubleshooting)) |
 | `RELAYBOX_INSTALL_NODE` | `yes` or `no`: install Node.js without asking |
 | `RELAYBOX_DIR` | Install folder (default `/opt/relaybox`) |
-| `RELAYBOX_SOURCE` | Install from a release URL, `.tar.gz` file or folder instead of the latest release |
+| `RELAYBOX_SOURCE` | Install from a release URL, `.tar.gz` file or folder instead of the latest release (not signature-checked: your own choice) |
 | `RELAYBOX_SETTINGS=keep` | On an existing install, skip the settings questions (`relaybox-update` sets it) |
 
 ## On a Windows PC
@@ -283,7 +287,7 @@ That includes your Telegram sign-in. Telegram may show a "new login" notice from
 that is expected. Then, on the server, give the folder to the user that runs Relay Box:
 
 ```sh
-mkdir -p /opt/relaybox/data
+mkdir -p -m 700 /opt/relaybox/data                  # only its owner may read it: it holds the Telegram sign-in
 chown -R 1000:1000 /opt/relaybox/data               # A: the user inside the container
 chown -R relaybox:relaybox /opt/relaybox/data       # B
 ```
@@ -357,10 +361,18 @@ open to the public internet.
    journalctl -u caddy -f        # look for "certificate obtained successfully"
    ```
 
-4. Open `https://files.example.com`.
+4. Without Docker, also tell Relay Box its name, then restart it (Docker reads `RELAYBOX_DOMAIN` already):
 
-Because anyone can reach the sign-in page, use a long random `WEB_PASSWORD` (for example
-`openssl rand -base64 24`) and a random `S3_SECRET_KEY`.
+   ```sh
+   echo 'RELAYBOX_DOMAIN=files.example.com' >> /opt/relaybox/.env && systemctl restart relaybox
+   ```
+
+5. Open `https://files.example.com`.
+
+Anyone can reach the sign-in page, so Relay Box insists on a `WEB_PASSWORD` of at least 12 characters
+(a long random one is better: `openssl rand -base64 24`) and an `S3_SECRET_KEY` of at least 32. Wrong
+passwords are throttled: after 5 from one address it must wait, longer each time (up to 15 minutes), and
+after 100 an hour from everywhere together, sign-in pauses for everyone until the hour is up.
 
 ### 6. Nightly backup
 
@@ -467,6 +479,10 @@ link with its S3 library. The library signs the link locally with the secret key
 Box and no signature code of your own. A link works until it expires (at most 7 days). Never put the
 secret key in browser code.
 
+To take back links you have handed out, use **Cancel all shared links** in the web page's S3 panel: every
+presigned link made until then stops working, even if it has not expired. Your apps and tools keep
+working, and links made afterwards work as usual.
+
 ```js
 // Node.js: npm i @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
 import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -515,8 +531,10 @@ elsewhere, run `install-drive.ps1` (see [On a Windows PC](#on-a-windows-pc)). It
 tools: [WinFsp](https://winfsp.dev), the driver that lets programs add drives (Windows asks once to
 allow it), and [rclone](https://rclone.org), which talks to Relay Box over S3.
 
-- Files open and save like on any drive. Recently used files are cached in
-  `%LOCALAPPDATA%\RelayBox\drive\cache` (up to 10 GB) so videos play smoothly.
+- Files open and save like on any drive. Recently used files are cached, decrypted, in
+  `%LOCALAPPDATA%\RelayBox\drive\cache` (up to 10 GB, each for up to an hour) so videos play smoothly.
+  The installer encrypts that folder for your Windows account (EFS) where Windows offers it (Pro,
+  Enterprise, Education); on Windows Home, turn on Device Encryption or BitLocker instead.
 - A new top-level folder becomes a new bucket, so its name must follow bucket rules: lowercase letters,
   numbers, dots and hyphens, 3 to 63 characters.
 - The secret key is stored encrypted for your Windows account (`drive\secret.dat`), not in plain text.
@@ -537,11 +555,12 @@ Your files are in Telegram, but **the file index (`data/relaybox.db`) is the onl
 - **Daily backup to Telegram (automatic).** Every Relay Box, however it was installed, sends a copy of
   the file index to a second private channel it creates, `[BACKUP] <channel name>`, once a day. The
   channel keeps the newest 14, so a backup survives even if the server is lost.
-  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz`, captioned with the date and how
-    many files it lists.
+  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz.enc`, captioned with the date and
+    how many files it lists.
   - It is the file index only. Your Telegram sign-in (`session.txt`) and `.env` are never sent.
-  - It is not encrypted, so Telegram could read your file and folder names. Your files stay safe: the
-    index cannot unlock them without `ENCRYPTION_KEY`.
+  - It is encrypted with your `ENCRYPTION_KEY`, so Telegram cannot read your file and folder names.
+    Restoring it needs that key too (one more reason to keep a copy of `.env`). Backups made by
+    older versions end in `.db.gz` and are not encrypted; delete them from the channel if that matters.
   - It runs at the time you chose when installing, in that machine's time zone. If the machine was off,
     it runs about a minute after Relay Box starts again. The log shows each one
     (`Backup sent to [BACKUP] …`); a failed one is logged and tried again the next day.
@@ -576,15 +595,15 @@ Your files are in Telegram, but **the file index (`data/relaybox.db`) is the onl
 1. Stop Relay Box: `systemctl stop relaybox` (or `docker compose stop relaybox`).
 2. Get a backup:
    - **From Telegram:** open the `[BACKUP] <channel name>` channel, download the newest file, and copy it
-     to the server: `scp relaybox-<time>.db.gz root@YOUR_SERVER_IP:/opt/relaybox/data/`. Then unzip it on
-     the server: `gunzip /opt/relaybox/data/relaybox-<time>.db.gz`.
+     to the server: `scp relaybox-<time>.db.gz.enc root@YOUR_SERVER_IP:/opt/relaybox/data/`.
    - **From the server:** the files in `/opt/relaybox/data/backups`.
-3. Replace the index with it:
+3. Restore it. `npm run restore` decrypts it with the `ENCRYPTION_KEY` in `.env` (older `.db.gz` backups
+   and the plain copies in `data/backups` work too), checks it, and keeps the database it replaces as
+   `data/relaybox.db.before-restore-<time>`:
    ```sh
    cd /opt/relaybox
-   cp data/relaybox-<time>.db data/relaybox.db      # or: cp data/backups/relaybox-<time>.db data/relaybox.db
-   rm -f data/relaybox.db-wal data/relaybox.db-shm
-   chown relaybox:relaybox data/relaybox.db      # Docker: chown 1000:1000 data/relaybox.db
+   sudo -u relaybox node scripts/restore.js data/relaybox-<time>.db.gz.enc      # B (one-line installer too)
+   docker compose run --rm relaybox node scripts/restore.js /data/relaybox-<time>.db.gz.enc   # A
    ```
 4. Start it again: `systemctl start relaybox` (or `docker compose start relaybox`).
 
@@ -695,7 +714,18 @@ The most common causes:
   (Settings → Devices). Sign in again as above.
 - *"EACCES: permission denied"* for the data folder: `chown -R relaybox:relaybox /opt/relaybox/data`
   (Docker: `chown -R 1000:1000`).
-- A setting missing from `.env`: the log names it.
+- A setting missing from `.env`, or one too weak (`S3_SECRET_KEY` under 32 characters): the log names it.
+
+**The web page says it is locked because the password is too short.** `WEB_PASSWORD` must be at least
+12 characters. Run the install command again (it asks for a new one), or change it in `.env` and restart
+Relay Box. S3 tools and the Windows drive keep working meanwhile.
+
+**The web page says *"Relay Box does not answer to …"*.** To stop other websites from reaching Relay Box
+through your browser, the web page only answers to IP addresses, `localhost`, Tailscale names
+(`*.ts.net`) and `RELAYBOX_DOMAIN`. Add any other name you use (`nas.local`, say) to `ALLOWED_HOSTS` in
+`.env`, comma-separated, and restart Relay Box.
+
+**"Too many wrong passwords."** Wait the time it shows. Signing in with the right password resets it.
 
 **Caddy can't get a certificate.** The domain's A record must point at this server, and ports 80 and 443
 must be open, both in `ufw status` and in your provider's firewall panel. Check `journalctl -u caddy -f`.
@@ -712,16 +742,24 @@ parallel uploads need room. With Docker, old images add up too: `docker image pr
 ## How it works
 
 - Everything is encrypted with AES-256-GCM on your machine before it is sent to Telegram, each piece
-  with its own key.
+  with its own key. That includes the file names in message captions and the daily backups of the file
+  index; Telegram sees only encrypted pieces, their sizes and when they were sent.
 - Buckets and folders exist only in the local database (`data/relaybox.db`); Telegram has no folders.
   Renaming, moving and copying are instant because no data is sent again.
 - Each file is split into pieces of up to about 1.9 GB (`CHUNK_SIZE`), the largest a regular Telegram
-  account can upload, and each piece is one message in the channel. The message caption records the
-  bucket, key and piece number the data was *uploaded* under. That is a last-resort clue, not a backup:
+  account can upload, and each piece is one message in the channel. The message caption records, encrypted,
+  the bucket, key and piece number the data was *uploaded* under. That is a last-resort clue, not a backup:
   renames happen only in the database, and Relay Box has no tool to rebuild the database from the
   channel.
 - Downloads stream straight from Telegram and support byte ranges, so videos can be seeked without
   downloading the whole file.
+- Web sign-ins last until you sign out, 7 days without use, or 30 days at most. Signing out ends the
+  session on the server, so a copied cookie stops working too; **Sign out → Everywhere** ends every
+  session, and changing `WEB_PASSWORD` does the same. Over HTTPS the cookie is `Secure` and the page sends
+  `Strict-Transport-Security`. `SECURE_COOKIES=on` (set by the installer for Tailscale and Caddy) makes
+  the cookie `Secure` on every name but `localhost` and IP addresses; `off` never does.
+- Releases are signed. `SHA256SUMS` carries an Ed25519 signature (`SHA256SUMS.sig`), and the installers
+  and updaters refuse a download whose signature or checksum does not match the key they hold.
 
 ## Things to know
 
