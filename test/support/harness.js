@@ -8,14 +8,14 @@ import { openDb } from '../../src/db.js';
 import { Storage } from '../../src/storage.js';
 import { MemoryBackend } from './memory-backend.js';
 
-export function makeStorage({ chunkSize = 100 * 1024 } = {}) {
+export function makeStorage({ chunkSize = 100 * 1024, encrypt = true } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'relaybox-test-'));
   const tmpDir = join(dataDir, 'tmp');
   mkdirSync(tmpDir);
   const db = openDb(join(dataDir, 'relaybox.db'));
   const backend = new MemoryBackend();
   const masterKey = randomBytes(32);
-  const storage = new Storage({ db, backend, masterKey, tmpDir, chunkSize });
+  const storage = new Storage({ db, backend, masterKey, tmpDir, chunkSize, encrypt });
   const cleanup = () => {
     db.close();
     rmSync(dataDir, { recursive: true, force: true });
@@ -41,6 +41,7 @@ export async function startServer(opts = {}) {
     encryptionKey: h.masterKey,
     dataDir: h.dataDir,
     corsOrigins: opts.corsOrigins || [],
+    encryptFiles: opts.encrypt !== false,
   };
   const server = createServer({ config, storage: h.storage, log: { info() {}, warn() {}, error() {} } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

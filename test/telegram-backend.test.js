@@ -49,6 +49,24 @@ test('captions are sent as plain text, not Markdown', async () => {
   rmSync(dir, { recursive: true });
 });
 
+test('pieces go up as documents: chunk.bin when encrypted, the file name and type when not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-'));
+  const file = join(dir, 'c.bin');
+  writeFileSync(file, 'x');
+  const client = fakeClient(Buffer.alloc(0));
+  const b = new TelegramBackend(client, null, {});
+  b.peer = {};
+  await b.uploadChunk(file, 'c1');
+  await b.uploadChunk(file, 'c2', { name: 'clip.mp4', mimeType: 'video/mp4' });
+  const [enc, plainOpts] = client.calls.sendFile;
+  assert.equal(enc.file.name, 'chunk.bin');
+  assert.equal('mimeType' in enc, false);
+  assert.equal(plainOpts.file.name, 'clip.mp4');
+  assert.equal(plainOpts.mimeType, 'video/mp4');
+  assert.equal(enc.forceDocument && plainOpts.forceDocument, true, 'documents keep their bytes (photo messages get recompressed)');
+  rmSync(dir, { recursive: true });
+});
+
 test('ranged download returns exactly the requested bytes', async () => {
   const data = randomBytes(3 * REQ + 123);
   const b = new TelegramBackend(fakeClient(data), null, {});

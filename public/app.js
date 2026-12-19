@@ -1410,6 +1410,10 @@ async function startApp() {
   try {
     const info = await api('/api/info');
     $('#s3-key').textContent = info.accessKey;
+    if (info.encryptFiles === false) {
+      $('#vault-note').classList.add('plain');
+      $('#vault-note span').textContent = 'Not encrypted: new files are readable in Telegram';
+    }
     setRegion(localStorage.getItem('relaybox:region') || info.region);
     await loadBuckets();
   } catch (ex) {

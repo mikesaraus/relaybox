@@ -545,22 +545,53 @@ allow it), and [rclone](https://rclone.org), which talks to Relay Box over S3.
 
 # Run
 
+## Encrypted or not
+
+By default Relay Box encrypts every file before it goes to Telegram: in the channel each piece is an
+unreadable `chunk.bin`, and only Relay Box, with your `ENCRYPTION_KEY`, can read it. The installers ask
+about this, or set it in `.env` and restart Relay Box:
+
+| `ENCRYPT_FILES` | In Telegram | Speed | Who can read your files |
+|---|---|---|---|
+| `on` (default) | `chunk.bin` pieces with encrypted captions | encrypting costs a little CPU | only Relay Box, with your `.env` |
+| `off` | each file under its own name (`clip.mp4`, `photo.jpg`), captioned with its path | faster | Relay Box, Telegram, and anyone who gets into that Telegram account |
+
+- **With `off` you can open files in the Telegram app:** photos, videos, music and documents show up in
+  the channel under their own names. They are sent as files, so Telegram keeps them byte for byte
+  (it never recompresses them).
+- **A file bigger than one piece** (`CHUNK_SIZE`, about 1.9 GB) is sent as numbered pieces
+  (`movie.mkv.001`, `.002`, …) that only Relay Box puts back together. So is a file an S3 tool sent in
+  parts (`big.zip.part1`, …): the `aws` CLI does that from 8 MB (raise `multipart_threshold` in
+  `~/.aws/config` to avoid it), rclone from 200 MB (`--s3-upload-cutoff 1900M`). The Windows drive sends
+  files up to 1.9 GB whole.
+- **Switching applies to new uploads only.** Files already stored stay the way they were, and Relay Box
+  reads both kinds. Turning encryption back on does not hide files that were uploaded while it was off:
+  delete those (in Relay Box) if that matters.
+- **Renaming or moving** a file happens only in Relay Box: in Telegram it keeps the name it was uploaded
+  under.
+- **The daily backup follows the setting:** encrypted (`.db.gz.enc`) when it is on, gzipped only
+  (`.db.gz`) when it is off, since the file names are in the channel then anyway.
+- `ENCRYPTION_KEY` stays required either way: it reads files stored while encryption was on, and protects
+  the web sign-in.
+
 ## Backups and restoring
 
 Your files are in Telegram, but **the file index (`data/relaybox.db`) is the only map to them**, and
-**`ENCRYPTION_KEY` (in `.env`) is the only way to read them**. Lose either and your files are gone.
+**`ENCRYPTION_KEY` (in `.env`) is the only way to read them** (the encrypted ones). Lose either and your
+files are gone.
 
 - **Keep a copy of `.env`** in your password manager or somewhere other than the server. It is not in
   any backup, by design.
 - **Daily backup to Telegram (automatic).** Every Relay Box, however it was installed, sends a copy of
   the file index to a second private channel it creates, `[BACKUP] <channel name>`, once a day. The
   channel keeps the newest 14, so a backup survives even if the server is lost.
-  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz.enc`, captioned with the date and
-    how many files it lists.
+  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz.enc` (`.db.gz` with
+    `ENCRYPT_FILES=off`), captioned with the date and how many files it lists.
   - It is the file index only. Your Telegram sign-in (`session.txt`) and `.env` are never sent.
   - It is encrypted with your `ENCRYPTION_KEY`, so Telegram cannot read your file and folder names.
-    Restoring it needs that key too (one more reason to keep a copy of `.env`). Backups made by
-    older versions end in `.db.gz` and are not encrypted; delete them from the channel if that matters.
+    Restoring it needs that key too (one more reason to keep a copy of `.env`). With `ENCRYPT_FILES=off`
+    it is only gzipped; backups made by versions before 0.1.3 are not encrypted either (also `.db.gz`).
+    Delete those from the channel if that matters.
   - It runs at the time you chose when installing, in that machine's time zone. If the machine was off,
     it runs about a minute after Relay Box starts again. The log shows each one
     (`Backup sent to [BACKUP] …`); a failed one is logged and tried again the next day.
@@ -654,6 +685,7 @@ It sees that Relay Box is already set up and asks the same questions, each showi
     api_hash (hidden as you type; Enter keeps the current one):
     Channel name [Relay Box Storage]:
     Backup time [03:00]: 21:30
+    Encrypt files (on/off) [on]:
     Web page password (hidden as you type; Enter keeps the current one):
     Changed: backup time. Saved in /opt/relaybox/.env
 ```
@@ -751,7 +783,9 @@ parallel uploads need room. With Docker, old images add up too: `docker image pr
 
 - Everything is encrypted with AES-256-GCM on your machine before it is sent to Telegram, each piece
   with its own key. That includes the file names in message captions and the daily backups of the file
-  index; Telegram sees only encrypted pieces, their sizes and when they were sent.
+  index; Telegram sees only encrypted pieces, their sizes and when they were sent. With
+  `ENCRYPT_FILES=off` (see [Encrypted or not](#encrypted-or-not)) new files and backups are sent as they
+  are; each piece records which way it was stored.
 - Buckets and folders exist only in the local database (`data/relaybox.db`); Telegram has no folders.
   Renaming, moving and copying are instant because no data is sent again.
 - Each file is split into pieces of up to about 1.9 GB (`CHUNK_SIZE`), the largest a regular Telegram

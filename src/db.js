@@ -82,6 +82,10 @@ export class Db {
     this.sql = new DatabaseSync(path);
     this.sql.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     this.sql.exec(SCHEMA);
+    // Added in 0.1.5: pieces stored without encryption (ENCRYPT_FILES=off). Older pieces are all encrypted.
+    if (!this.sql.prepare('PRAGMA table_info(chunks)').all().some((c) => c.name === 'encrypted')) {
+      this.sql.exec('ALTER TABLE chunks ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 1');
+    }
     this.cache = new Map();
   }
 
@@ -139,11 +143,12 @@ export class Db {
   // objects
   getObject(bucket, key) { return this.q(`SELECT ${OBJECT_COLS} FROM objects WHERE bucket = ? AND key = ?`).get(bucket, key); }
   objectChunks(objectId) {
-    return this.q(`SELECT c.id, c.message_id, c.size, c.salt FROM object_chunks oc JOIN chunks c ON c.id = oc.chunk_id
+    return this.q(`SELECT c.id, c.message_id, c.size, c.salt, c.encrypted FROM object_chunks oc JOIN chunks c ON c.id = oc.chunk_id
                    WHERE oc.object_id = ? ORDER BY oc.idx`).all(objectId);
   }
-  insertChunk({ messageId, size, salt }) {
-    return Number(this.q('INSERT INTO chunks (message_id, size, salt) VALUES (?, ?, ?)').run(messageId, size, salt).lastInsertRowid);
+  insertChunk({ messageId, size, salt, encrypted = true }) {
+    return Number(this.q('INSERT INTO chunks (message_id, size, salt, encrypted) VALUES (?, ?, ?, ?)')
+      .run(messageId, size, salt, encrypted ? 1 : 0).lastInsertRowid);
   }
 
   /** Create or replace an object pointing at chunkIds. Returns chunk ids the old version used. Call inside transaction(). */

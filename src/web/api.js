@@ -67,7 +67,7 @@ export async function handleWeb(req, res, { config, storage, log = console, web 
       case 'GET /api/session':
         return json(res, 200, { ok: true });
       case 'GET /api/info':
-        return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1', linksCancelledBefore: storage.presignedNotBefore() });
+        return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1', linksCancelledBefore: storage.presignedNotBefore(), encryptFiles: config.encryptFiles !== false });
       case 'POST /api/links/cancel':
         return json(res, 200, { cancelledBefore: storage.cancelPresignedLinks() });
       case 'GET /api/buckets':

@@ -10,6 +10,9 @@ import { returnBigInt } from 'telegram/Helpers.js';
 
 const REQUEST_SIZE = 512 * 1024; // Telegram's maximum upload.getFile request
 const DELETE_BATCH = 100;
+// The backup channel's description. Backups are encrypted with ENCRYPTION_KEY, or plain with ENCRYPT_FILES=off.
+const BACKUP_ABOUT = 'Relay Box backups of the file index (data/relaybox.db), one a night. To restore one you need '
+  + 'the .env of that Relay Box (its ENCRYPTION_KEY): npm run restore -- <file>.';
 
 /** Retry fn when Telegram asks us to wait (FLOOD_WAIT); anything else is rethrown at once. */
 export async function withFloodRetry(fn, { maxRetries = 5, sleep = (ms) => delay(ms) } = {}) {
@@ -100,13 +103,19 @@ export class TelegramBackend {
     return { id, title: this.config.channelTitle };
   }
 
-  async uploadChunk(filePath, caption) {
+  /**
+   * Send one piece as a file message. Encrypted pieces are all chunk.bin; an unencrypted one gets its file's
+   * name (and type, else Telegram guesses it from the name) so the Telegram app can open it. Always sent as
+   * a document, which Telegram stores byte for byte (a photo message would be recompressed).
+   */
+  async uploadChunk(filePath, caption, { name = 'chunk.bin', mimeType } = {}) {
     const size = statSync(filePath).size;
     const msg = await withFloodRetry(() => this.client.sendFile(this.peer, {
-      file: new CustomFile('chunk.bin', size, filePath),
+      file: new CustomFile(name, size, filePath),
       caption,
       parseMode: false, // the caption is recovery JSON; Markdown parsing would mangle "__init__.py"
       forceDocument: true,
+      ...(mimeType ? { mimeType } : {}),
       workers: 4,
     }));
     return msg.id;
@@ -207,8 +216,7 @@ export class TelegramBackend {
     if (!id || !hash) {
       const res = await withFloodRetry(() => this.client.invoke(new Api.channels.CreateChannel({
         title,
-        about: 'Relay Box backups of the file index (data/relaybox.db), one a night. Not encrypted, and it cannot '
-          + 'unlock your files without the encryption key in .env.',
+        about: BACKUP_ABOUT,
         broadcast: true,
       })));
       const ch = res.chats[0];
@@ -216,8 +224,19 @@ export class TelegramBackend {
       hash = ch.accessHash.toString();
       this.db.setSetting('backup_channel_id', id);
       this.db.setSetting('backup_channel_hash', hash);
+      this.db.setSetting('backup_channel_about', BACKUP_ABOUT);
     }
-    return new Api.InputPeerChannel({ channelId: returnBigInt(id), accessHash: returnBigInt(hash) });
+    const peer = new Api.InputPeerChannel({ channelId: returnBigInt(id), accessHash: returnBigInt(hash) });
+    // Channels made by 0.1.2 and earlier say their backups are not encrypted: put the current text there once.
+    if (this.db.getSetting('backup_channel_about') !== BACKUP_ABOUT) {
+      try {
+        await withFloodRetry(() => this.client.invoke(new Api.messages.EditChatAbout({ peer, about: BACKUP_ABOUT })));
+      } catch (err) {
+        if (!/ABOUT_NOT_MODIFIED/.test(String(err?.errorMessage || ''))) console.warn(`Could not update the backup channel's description: ${err.message}`);
+      }
+      this.db.setSetting('backup_channel_about', BACKUP_ABOUT);
+    }
+    return peer;
   }
 
   async close() {

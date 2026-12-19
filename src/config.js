@@ -41,6 +41,7 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
   const tgBackup = parseBackup(env, problems);
   const secureCookies = parseSwitch(env.SECURE_COOKIES, 'SECURE_COOKIES', ['auto', 'on', 'off'], 'auto', problems);
   const allowedHosts = parseAllowedHosts(env, problems);
+  const encryptFiles = parseOnOff(env.ENCRYPT_FILES, 'ENCRYPT_FILES', true, problems);
 
   if (problems.length) {
     throw new Error(`Invalid configuration (check your .env file):\n  - ${problems.join('\n  - ')}`);
@@ -63,6 +64,7 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
     tgBackup,
     secureCookies,
     allowedHosts,
+    encryptFiles,
   });
 }
 
@@ -99,6 +101,16 @@ function parseCorsOrigins(value, problems) {
     else problems.push(`CORS_ORIGINS: "${raw}" must be a website address such as https://myapp.com (no path), or *`);
   }
   return [...new Set(origins)];
+}
+
+// on/yes/true/1 or off/no/false/0; empty means the fallback.
+function parseOnOff(value, name, fallback, problems) {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (!v) return fallback;
+  if (['on', 'yes', 'true', '1'].includes(v)) return true;
+  if (['off', 'no', 'false', '0'].includes(v)) return false;
+  problems.push(`${name} must be on or off`);
+  return fallback;
 }
 
 function parseSwitch(value, name, allowed, fallback, problems) {

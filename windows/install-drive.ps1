@@ -190,7 +190,10 @@ param(
       "region = $region",
       'force_path_style = true',
       'no_check_bucket = true',
-      '# Every upload part becomes a Telegram message: big parts keep large files to a few messages.',
+      '# Files up to 1900M (Relay Box''s piece size) go up in one request, so each is one Telegram message',
+      '# (with ENCRYPT_FILES=off, one file the Telegram app can open). Bigger ones go in parts, and every',
+      '# part becomes a Telegram message: big parts keep those to a few messages.',
+      'upload_cutoff = 1900M',
       'chunk_size = 256M',
       'upload_concurrency = 2'
     )

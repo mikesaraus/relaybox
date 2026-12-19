@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
 import { Errors, S3Error } from './errors.js';
@@ -13,13 +13,16 @@ const CAPTION_MAX = 1024;
 
 /**
  * The storage layer shared by the S3 API and the web UI. Object bytes live in a ChunkBackend
- * (Telegram), encrypted per chunk; everything else lives in SQLite.
+ * (Telegram), encrypted per chunk unless encrypt is false (ENCRYPT_FILES=off: then each piece is sent as it
+ * is, under the file's own name, so the Telegram app can open it); everything else lives in SQLite. Each
+ * piece records which it is, so files stored either way stay readable after the setting changes.
  */
 export class Storage {
-  constructor({ db, backend, masterKey, tmpDir, chunkSize, log = console }) {
+  constructor({ db, backend, masterKey, tmpDir, chunkSize, encrypt = true, log = console }) {
     this.db = db;
     this.backend = backend;
     this.masterKey = masterKey;
+    this.encrypt = encrypt;
     this.tmpDir = tmpDir;
     this.chunkSize = chunkSize;
     this.log = log;
@@ -77,7 +80,7 @@ export class Storage {
   async putObject(bucket, key, stream, { contentType, meta = {} } = {}) {
     this.headBucket(bucket);
     checkKey(key);
-    const ing = await this.ingest(stream, { b: bucket, k: key, u: randomUUID(), p: 1 });
+    const ing = await this.ingest(stream, { b: bucket, k: key, u: randomUUID(), p: 1 }, { contentType });
     const etag = ing.md5.toString('hex');
     const old = await this.commit(ing, () => {
       const chunkIds = ing.chunks.map((c) => this.db.insertChunk(c));
@@ -118,9 +121,12 @@ export class Storage {
       offset = cEnd;
       if (cEnd <= start) continue;
       if (cStart >= end) break;
+      const from = Math.max(start - cStart, 0);
+      const to = Math.min(end, cEnd) - cStart;
+      if (c.encrypted === 0 || c.encrypted === false) { yield* this.backend.downloadChunk(c.message_id, from, to); continue; }
       const key = deriveKey(this.masterKey, c.salt);
       const fetch = (a, b) => this.backend.downloadChunk(c.message_id, a, b);
-      yield* decryptRange(key, c.size, fetch, Math.max(start - cStart, 0), Math.min(end, cEnd) - cStart);
+      yield* decryptRange(key, c.size, fetch, from, to);
     }
   }
 
@@ -196,7 +202,7 @@ export class Storage {
     if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
       throw Errors.InvalidArgument('Part number must be an integer between 1 and 10000.');
     }
-    const ing = await this.ingest(stream, { b: u.bucket, k: u.key, u: uploadId, p: partNumber });
+    const ing = await this.ingest(stream, { b: u.bucket, k: u.key, u: uploadId, p: partNumber }, { multipart: true });
     const etag = ing.md5.toString('hex');
     const old = await this.commit(ing, () => {
       if (!this.db.getUpload(uploadId)) throw Errors.NoSuchUpload();
@@ -377,11 +383,13 @@ export class Storage {
   }
 
   /**
-   * Stream a body into encrypted temp files of at most chunkSize plaintext bytes and upload each one.
-   * At most one upload runs while the next chunk is being received. On any failure every uploaded
-   * chunk and temp file is removed before the error is rethrown.
+   * Stream a body into temp files of at most chunkSize plaintext bytes (encrypted unless this.encrypt is
+   * false) and upload each one. At most one upload runs while the next chunk is being received. On any
+   * failure every uploaded chunk and temp file is removed before the error is rethrown.
+   * opts.contentType: the file's type, for the Telegram app (unencrypted only); opts.multipart: an S3 part.
    */
-  async ingest(stream, caption) {
+  async ingest(stream, caption, { contentType, multipart = false } = {}) {
+    const encrypted = this.encrypt;
     const chunks = [];
     const md5 = createHash('md5');
     const tmpPaths = new Set();
@@ -391,19 +399,31 @@ export class Storage {
     let index = 0;
 
     const open = () => {
-      const salt = newSalt();
+      const salt = encrypted ? newSalt() : Buffer.alloc(0);
       const path = join(this.tmpDir, `${randomUUID()}.part`);
       tmpPaths.add(path);
-      const enc = createEncryptStream(deriveKey(this.masterKey, salt));
+      const enc = encrypted ? createEncryptStream(deriveKey(this.masterKey, salt)) : new PassThrough();
       const done = pipeline(enc, createWriteStream(path));
       done.catch(() => {});
       cur = { salt, path, enc, done, size: 0, idx: index++ };
     };
 
     const upload = async (c) => {
-      const text = captionText(this.masterKey, c.salt, { ...caption, i: c.idx, s: c.size });
-      const messageId = await this.backend.uploadChunk(c.path, text);
-      chunks[c.idx] = { messageId, size: c.size, salt: c.salt };
+      const details = { ...caption, i: c.idx, s: c.size };
+      let messageId;
+      if (encrypted) {
+        messageId = await this.backend.uploadChunk(c.path, captionText(this.masterKey, c.salt, details));
+      } else {
+        // A full piece may have more after it: such pieces, and S3 parts, are numbered and carry no file type,
+        // so the Telegram app does not offer to play half a video. A file in one piece keeps its own name.
+        const single = c.idx === 0 && c.size < this.chunkSize; // the only piece of this upload or part
+        const whole = single && !multipart;
+        messageId = await this.backend.uploadChunk(c.path, plainCaptionText(details), {
+          name: pieceName(caption.k, { piece: single ? null : c.idx + 1, part: multipart ? caption.p : null }),
+          mimeType: whole && contentType && !/^application\/(octet-stream|x-directory)\b/i.test(contentType) ? contentType : undefined,
+        });
+      }
+      chunks[c.idx] = { messageId, size: c.size, salt: c.salt, encrypted };
       await rm(c.path, { force: true });
       tmpPaths.delete(c.path);
     };
@@ -463,6 +483,19 @@ async function writePart(c, part) {
   }
 }
 
+/**
+ * The file name an unencrypted piece gets in Telegram: the last part of the key ("Trip/clip.mp4" -> clip.mp4),
+ * numbered when the file takes several pieces (clip.mp4.002) or was sent in S3 parts (clip.mp4.part3).
+ */
+export function pieceName(key, { piece = null, part = null } = {}) {
+  // eslint-disable-next-line no-control-regex
+  let name = String(key).replace(/\/+$/, '').split('/').pop().replace(/[\u0000-\u001f\u007f\\]/g, '_').trim() || 'file';
+  if ([...name].length > 200) name = [...name].slice(-200).join('');
+  if (part !== null) name += `.part${part}`;
+  if (piece !== null) name += `.${String(piece).padStart(3, '0')}`;
+  return name;
+}
+
 function checkKey(key) {
   if (typeof key !== 'string' || key.length === 0) throw Errors.InvalidArgument('Object key must not be empty.');
   if (Buffer.byteLength(key) > 1024) throw Errors.InvalidArgument('Object key is longer than 1024 bytes.');
@@ -476,10 +509,19 @@ function checkKey(key) {
  */
 export function captionText(masterKey, salt, { b, k, u, p, i, s }) {
   const saltHex = salt.toString('hex');
-  const make = (key) => JSON.stringify({ v: 2, salt: saltHex, c: sealCaption(masterKey, salt, JSON.stringify({ b, k: key, u, p, i, s })) });
+  return fitCaption(k, (key) => JSON.stringify({ v: 2, salt: saltHex, c: sealCaption(masterKey, salt, JSON.stringify({ b, k: key, u, p, i, s })) }));
+}
+
+/** The caption of an unencrypted piece: its path to read in Telegram, then the same details in the open. */
+export function plainCaptionText({ b, k, u, p, i, s }) {
+  return fitCaption(k, (key) => `${b}/${key}\n${JSON.stringify({ v: 1, b, k: key, u, p, i, s })}`);
+}
+
+// make(key) builds a caption; a key too long for 1024 characters is cut to the longest start that fits.
+function fitCaption(k, make) {
   const text = make(k);
   if (text.length <= CAPTION_MAX) return text;
-  // The sealed length grows with the key's UTF-8 length: find the longest start of the key that fits.
+  // The length grows with the key's length: find the longest start of the key that fits.
   const chars = [...k];
   let lo = 0;
   let hi = chars.length - 1;
@@ -491,9 +533,9 @@ export function captionText(masterKey, salt, { b, k, u, p, i, s }) {
   return make(chars.slice(0, lo).join('') + '…');
 }
 
-/** The details sealed in a caption made by captionText (or the plain ones of version 1 captions). */
+/** The details of a caption made by captionText or plainCaptionText (or a version 1 caption). */
 export function readCaption(masterKey, text) {
-  const outer = JSON.parse(text);
+  const outer = JSON.parse(text.startsWith('{') ? text : text.slice(text.lastIndexOf('\n') + 1));
   if (outer.v === 1) return outer;
   return JSON.parse(openCaption(masterKey, Buffer.from(outer.salt, 'hex'), outer.c));
 }

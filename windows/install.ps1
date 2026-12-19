@@ -244,6 +244,15 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
 
   # The settings questions. $cur holds the current .env values (empty for a new install): each question
   # shows the current value and Enter keeps it. An empty api_hash or password means "keep the current one".
+  # on or off for yes/no/true/false/1/0 (any case); $default when the value is empty or not one of them.
+  function ConvertTo-OnOff([string]$value, $default) {
+    switch ("$value".Trim().ToLower()) {
+      { $_ -in @('on', 'yes', 'y', 'true', '1') } { return 'on' }
+      { $_ -in @('off', 'no', 'n', 'false', '0') } { return 'off' }
+      default { return $default }
+    }
+  }
+
   function Read-Settings([hashtable]$cur) {
     $isNew = -not $cur.Count
     if ($isNew) {
@@ -297,6 +306,19 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
     }
     if ($s.backupTime.Length -eq 4) { $s.backupTime = "0$($s.backupTime)" }
     Write-Host ''
+    Write-Note 'Encrypt your files before they go to Telegram?'
+    Write-Note '  on:  only Relay Box can read them (recommended). In Telegram they are unreadable chunk.bin files.'
+    Write-Note '  off: faster, and you can open photos, videos and other files right in the Telegram app; but Telegram,'
+    Write-Note '       and anyone who gets into this Telegram account, can read them too.'
+    if (-not $isNew) { Write-Note 'A change applies to new uploads only: files already stored stay as they are.' }
+    $defaultEnc = ConvertTo-OnOff "$($cur['ENCRYPT_FILES'])" 'on'
+    $s.encrypt = $null
+    while (-not $s.encrypt) {
+      $answer = (Read-Host "    Encrypt files (on/off) [$defaultEnc]").Trim()
+      $s.encrypt = if ($answer) { ConvertTo-OnOff $answer $null } else { $defaultEnc }
+      if (-not $s.encrypt) { Write-Warn 'Answer on or off.' }
+    }
+    Write-Host ''
     if ($isNew) {
       Write-Note "Choose a password for the Relay Box web page (at least $MinPassword characters)."
       $s.password = Read-Password '    Password (leave empty to have one made up for you)'
@@ -348,6 +370,7 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
     if ($s.title -cne $curTitle) { $changes['TG_CHANNEL_TITLE'] = @('channel name', $s.title) }
     $curTime = if ($cur['TG_BACKUP_TIME']) { $cur['TG_BACKUP_TIME'] } else { '03:00' }
     if ($s.backupTime -ne $curTime) { $changes['TG_BACKUP_TIME'] = @('backup time', $s.backupTime) }
+    if ($s.encrypt -ne (ConvertTo-OnOff "$($cur['ENCRYPT_FILES'])" 'on')) { $changes['ENCRYPT_FILES'] = @("file encryption ($($s.encrypt))", $s.encrypt) }
     if ($s.password -and $s.password -cne "$($cur['WEB_PASSWORD'])") { $changes['WEB_PASSWORD'] = @('web password', $s.password) }
     if (-not $changes.Count) { Write-Note "No changes. Keeping your settings in $path"; return $null }
     foreach ($k in $changes.Keys) { Set-EnvValue $path $k $changes[$k][1] }
@@ -419,6 +442,7 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
       "TG_API_HASH=$($s.apiHash)",
       "TG_CHANNEL_TITLE=$(Format-EnvValue $s.title)",
       "TG_BACKUP_TIME=$($s.backupTime)",
+      "ENCRYPT_FILES=$($s.encrypt)",
       "S3_ACCESS_KEY=$(New-RandomText 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')",
       "S3_SECRET_KEY=$(New-RandomText 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')",
       "ENCRYPTION_KEY=$(New-HexKey)",
@@ -573,6 +597,8 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
     if ($madePassword) { Write-Note "Password:   $madePassword   (write it down; it is also in $EnvFile)" }
     if ($drive) { Write-Note "Drive:      $drive`: in Explorer (Relay Box)" } elseif (-not $Updating -or (Test-Path $driveSettings)) { Write-Warn 'The drive was not added. Run windows\install-drive.ps1 from the app folder to try again.' }
     Write-Note "S3 keys:    in $EnvFile (for other apps that use S3)"
+    if ((ConvertTo-OnOff "$($cfg['ENCRYPT_FILES'])" 'on') -eq 'on') { Write-Note 'Files:      encrypted before they go to Telegram' }
+    else { Write-Note 'Files:      not encrypted: new files are readable in Telegram (ENCRYPT_FILES=off)' }
     if ("$($cfg['TG_BACKUP'])".Trim().ToLower() -notin @('off', 'no', 'false', '0')) {
       $bt = if ($cfg['TG_BACKUP_TIME']) { $cfg['TG_BACKUP_TIME'] } else { '03:00' }
       $ch = if ($cfg['TG_CHANNEL_TITLE']) { $cfg['TG_CHANNEL_TITLE'] } else { 'Relay Box Storage' }

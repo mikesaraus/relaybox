@@ -18,6 +18,8 @@
 #                               RELAYBOX_WEB_PASSWORD, which shows up in the process list and shell history.
 #   RELAYBOX_TG_CHANNEL_TITLE   name of the Telegram channel it creates (default: Relay Box Storage)
 #   RELAYBOX_TG_BACKUP_TIME     daily backup of the file index to Telegram, 24-hour clock (default: 03:00)
+#   RELAYBOX_ENCRYPT_FILES=on|off   encrypt files before they go to Telegram (default: on). off: faster, and
+#                               the Telegram app can open them, but Telegram can read them too
 #   RELAYBOX_HTTPS=tailscale|caddy|none   RELAYBOX_DOMAIN=files.example.com   RELAYBOX_LOGIN=no
 #   RELAYBOX_INSTALL_NODE=yes|no   RELAYBOX_DIR=/opt/relaybox   RELAYBOX_SOURCE=<url, .tar.gz or folder>
 #   RELAYBOX_SETTINGS=keep   on an existing install, skip the settings questions (the updater sets it)
@@ -266,6 +268,15 @@ free_port() {
   echo 8080
 }
 
+# on_off VALUE DEFAULT: on or off for yes/no/true/false/1/0 (any case); DEFAULT when VALUE is empty or not one of them.
+on_off() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    on | yes | y | true | 1) echo on ;;
+    off | no | n | false | 0) echo off ;;
+    *) echo "$2" ;;
+  esac
+}
+
 valid_time() { [[ $1 =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; }
 
 new_password() { rand_text 24 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; }
@@ -391,13 +402,14 @@ allow_web_names() {
 settings() {
   local api_id=${RELAYBOX_TG_API_ID:-} api_hash=${RELAYBOX_TG_API_HASH:-} pw port
   pw=$(given_password)
-  local title=${RELAYBOX_TG_CHANNEL_TITLE:-} backup_time=${RELAYBOX_TG_BACKUP_TIME:-}
+  local title=${RELAYBOX_TG_CHANNEL_TITLE:-} backup_time=${RELAYBOX_TG_BACKUP_TIME:-} encrypt=${RELAYBOX_ENCRYPT_FILES:-}
   local cur_id='' cur_hash='' cur_title='' cur_time='' cur_pw='' default_title='Relay Box Storage' default_time='03:00'
+  local cur_enc=on
   local asking=$HAS_TTY changed=()
   if [ "$FRESH" = no ]; then
     if [ "${RELAYBOX_SETTINGS:-}" = keep ]; then note "Keeping your settings in $DIR/.env"; fix_short_password; return; fi
     cur_id=$(env_get TG_API_ID); cur_hash=$(env_get TG_API_HASH); cur_title=$(env_get TG_CHANNEL_TITLE)
-    cur_time=$(env_get TG_BACKUP_TIME); cur_pw=$(env_get WEB_PASSWORD)
+    cur_time=$(env_get TG_BACKUP_TIME); cur_pw=$(env_get WEB_PASSWORD); cur_enc=$(on_off "$(env_get ENCRYPT_FILES)" on)
     default_title=${cur_title:-$default_title}; default_time=${cur_time:-$default_time}
     if [ "$asking" = yes ]; then
       note "Relay Box is already set up. Each question shows the current value: Enter keeps it."
@@ -463,6 +475,22 @@ settings() {
   valid_time "$backup_time" || die "RELAYBOX_TG_BACKUP_TIME must be a time like 03:00, not \"$backup_time\"."
   [[ $backup_time == ?:?? ]] && backup_time=0$backup_time
 
+  if [ "$asking" = yes ] && [ -z "$encrypt" ]; then
+    printf '\n'
+    note 'Encrypt your files before they go to Telegram?'
+    note '  on:  only Relay Box can read them (recommended). In Telegram they are unreadable chunk.bin files.'
+    note '  off: faster, and you can open photos, videos and other files right in the Telegram app; but Telegram,'
+    note '       and anyone who gets into this Telegram account, can read them too.'
+    [ "$FRESH" = no ] && note 'A change applies to new uploads only: files already stored stay as they are.'
+    while :; do
+      ask encrypt 'Encrypt files (on/off)' "$cur_enc"
+      [ -n "$(on_off "$encrypt" '')" ] && break
+      warn 'Answer on or off.'
+    done
+  fi
+  encrypt=$(on_off "${encrypt:-$cur_enc}" '')
+  [ -n "$encrypt" ] || die 'RELAYBOX_ENCRYPT_FILES must be on or off.'
+
   if [ "$asking" = yes ] && [ -z "$pw" ]; then
     printf '\n'
     if [ "$FRESH" = yes ]; then
@@ -482,6 +510,7 @@ settings() {
     [ "$api_hash" != "$cur_hash" ] && { set_env TG_API_HASH "$api_hash"; changed+=('api_hash'); }
     [ "$title" != "${cur_title:-Relay Box Storage}" ] && { set_env TG_CHANNEL_TITLE "$title"; changed+=('channel name'); }
     [ "$backup_time" != "${cur_time:-03:00}" ] && { set_env TG_BACKUP_TIME "$backup_time"; changed+=('backup time'); }
+    [ "$encrypt" != "$cur_enc" ] && { set_env ENCRYPT_FILES "$encrypt"; changed+=("file encryption ($encrypt)"); }
     [ -n "$pw" ] && [ "$pw" != "$cur_pw" ] && { set_env WEB_PASSWORD "$pw"; changed+=('web password'); }
     if [ ${#changed[@]} -eq 0 ]; then note "No changes. Keeping your settings in $DIR/.env"
     else
@@ -503,6 +532,7 @@ settings() {
       echo "TG_API_HASH=$api_hash"
       echo "TG_CHANNEL_TITLE=$(env_quote "$title")"
       echo "TG_BACKUP_TIME=$backup_time"
+      echo "ENCRYPT_FILES=$encrypt"
       echo "S3_ACCESS_KEY=$(rand_text 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')"
       echo "S3_SECRET_KEY=$(rand_text 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')"
       echo "ENCRYPTION_KEY=$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
@@ -728,6 +758,8 @@ summary() {
   note "S3 endpoint:  ${PUBLIC_URL:-http://127.0.0.1:$PORT}   (path-style, any region)"
   note "Access key:   $key"
   note "Secret key:   $secret_hint"
+  if [ "$(on_off "$(env_get ENCRYPT_FILES)" on)" = on ]; then note 'Files:        encrypted before they go to Telegram'
+  else note 'Files:        not encrypted: new files are readable in Telegram (ENCRYPT_FILES=off)'; fi
   local bt ch
   bt=$(env_get TG_BACKUP_TIME); ch=$(env_get TG_CHANNEL_TITLE)
   case "$(env_get TG_BACKUP | tr '[:upper:]' '[:lower:]')" in

@@ -1,6 +1,7 @@
 # Relay Box
 
-Personal file storage that keeps your files in a private Telegram channel, encrypted. Use it from a web
+Personal file storage that keeps your files in a private Telegram channel, encrypted (or, if you choose,
+as they are, to open them in the Telegram app). Use it from a web
 page, or through an Amazon S3-compatible API, so the `aws` CLI, rclone, boto3, Cyberduck and your own
 apps work with it unchanged.
 
@@ -10,7 +11,10 @@ apps work with it unchanged.
 - **Windows drive letter:** your buckets as folders in Explorer.
 - **Private:** everything is encrypted (AES-256-GCM) before it leaves your machine, file names and
   backups included. Large files are split into pieces, so there is no size limit.
-- **Backed up daily:** the index of your files goes, encrypted, to a second Telegram channel, `[BACKUP] <name>`.
+- **Or open them in Telegram:** with `ENCRYPT_FILES=off`, files go to Telegram as they are, under their own
+  names, so the Telegram app can show photos and play videos. Faster, but Telegram can read them too.
+- **Backed up daily:** the index of your files goes to a second Telegram channel, `[BACKUP] <name>`
+  (encrypted, unless file encryption is off).
 
 ![The Relay Box web page: buckets in the sidebar, and the folders and files of the photos bucket with their sizes](docs/images/files-light.png)
 

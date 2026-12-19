@@ -30,12 +30,12 @@ export class MemoryBackend {
     this.failOnUpload = null; // throw on the Nth upload (1-based)
   }
 
-  async uploadChunk(filePath, caption) {
+  async uploadChunk(filePath, caption, { name = 'chunk.bin', mimeType } = {}) {
     this.uploadCount++;
     if (this.failOnUpload === this.uploadCount) throw new Error('simulated Telegram failure');
     const data = await readFile(filePath);
     const id = this.nextId++;
-    this.messages.set(id, { data, caption });
+    this.messages.set(id, { data, caption, name, mimeType });
     return id;
   }
 
