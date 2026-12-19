@@ -98,8 +98,18 @@
         <button class="btn btn-ghost btn-sm connect-action" id="cancel-links" type="button">Cancel all shared links</button>
       </section>
 
+      <section class="vault" id="vault" aria-label="File encryption">
+        <label class="switch-row" for="encrypt-switch">
+          <svg class="vault-icon" aria-hidden="true"><use href="#i-lock"/></svg>
+          <span class="switch-text">
+            <span class="switch-title">Encrypt new files</span>
+            <span class="switch-help" id="encrypt-help">Only Relay Box can read them in Telegram.</span>
+          </span>
+          <input type="checkbox" role="switch" id="encrypt-switch" aria-describedby="encrypt-help" checked>
+        </label>
+      </section>
+
       <div class="sidebar-foot">
-        <p class="vault-note" id="vault-note"><svg aria-hidden="true"><use href="#i-lock"/></svg><span>Encrypted before it reaches Telegram</span></p>
         <div class="foot-row">
           <button class="btn btn-ghost btn-sm" id="logout" type="button"><svg aria-hidden="true"><use href="#i-logout"/></svg>Sign out</button>
           <div class="theme-picker" id="theme-picker" role="radiogroup" aria-label="Theme">
@@ -159,6 +169,8 @@
   </div>
 
   <!-- Upload tray -->
+  <a id="app-version" class="app-version" hidden target="_blank" rel="noopener noreferrer"></a>
+
   <section id="tray" class="tray" hidden aria-labelledby="tray-title">
     <header class="tray-head">
       <h2 id="tray-title">Uploads</h2>

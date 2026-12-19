@@ -44,9 +44,10 @@ const server = createServer({ config, storage });
 server.listen(config.port, config.host, () => {
   const url = `http://${config.host.includes(':') ? `[${config.host}]` : config.host}:${config.port}`;
   console.log(`Relay Box is running.\n  Web:          ${url}\n  S3 endpoint:  ${url}  (path-style, region us-east-1)`);
-  console.log(config.encryptFiles
-    ? '  Files:        encrypted before they go to Telegram'
-    : '  Files:        NOT encrypted (ENCRYPT_FILES=off): new files go to Telegram as they are, readable there');
+  const how = storage.encrypt === config.encryptFiles ? '' : ' (set by the switch on the web page)';
+  console.log(storage.encrypt
+    ? `  Files:        encrypted before they go to Telegram${how}`
+    : `  Files:        NOT encrypted: new files go to Telegram as they are, readable there${how}`);
   if (config.tgBackup.enabled) {
     console.log(`  Backups:      the file index goes to the Telegram channel "[BACKUP] ${config.channelTitle}" daily at ${config.tgBackup.time}`);
   }
@@ -59,7 +60,7 @@ const backups = config.tgBackup.enabled
     time: config.tgBackup,
     lastRun: () => lastBackupRun(db),
     run: async () => runTelegramBackup({
-      db, dataDir: config.dataDir, tmpDir, target: await backend.backupTarget(), keep: config.tgBackup.keep, masterKey: config.encryptionKey, encrypt: config.encryptFiles,
+      db, dataDir: config.dataDir, tmpDir, target: await backend.backupTarget(), keep: config.tgBackup.keep, masterKey: config.encryptionKey, encrypt: storage.encrypt,
     }),
   }).start()
   : null;

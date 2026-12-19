@@ -32,7 +32,7 @@ export function loadSigningKey(file = process.env.RELAYBOX_SIGNING_KEY || DEFAUL
   return key;
 }
 const INCLUDE = [
-  'src', 'public', 'windows', 'scripts/login.js', 'scripts/backup.js', 'scripts/restore.js', 'scripts/find-proxy-hosts.js',
+  'src', 'public', 'windows', 'scripts/login.js', 'scripts/backup.js', 'scripts/restore.js', 'scripts/find-proxy-hosts.js', 'scripts/encryption.js',
   'deploy/relaybox.service', 'deploy/install.sh', 'deploy/uninstall.sh', 'deploy/update.sh', 'docs/DEPLOY.md', '.env.example', 'README.md', 'LICENSE', 'licenses',
 ];
 // Standard texts in licenses/, for bundled packages that ship no license file of their own.

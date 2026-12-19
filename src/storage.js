@@ -10,6 +10,8 @@ import { createEncryptStream, decryptRange, deriveKey, newSalt, openCaption, sea
 
 const BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const CAPTION_MAX = 1024;
+export const ENCRYPT_SETTING = 'encrypt_files'; // on/off, what new uploads use
+export const ENCRYPT_ENV_SETTING = 'encrypt_files_env'; // ENCRYPT_FILES as seen at the last start
 
 /**
  * The storage layer shared by the S3 API and the web UI. Object bytes live in a ChunkBackend
@@ -22,10 +24,17 @@ export class Storage {
     this.db = db;
     this.backend = backend;
     this.masterKey = masterKey;
-    this.encrypt = encrypt;
+    this.encrypt = settleEncryption(db, encrypt);
     this.tmpDir = tmpDir;
     this.chunkSize = chunkSize;
     this.log = log;
+  }
+
+  /** Switch encryption of new uploads (and of the daily backup) on or off, from the web page. */
+  setEncrypt(on) {
+    this.encrypt = Boolean(on);
+    this.db.setSetting(ENCRYPT_SETTING, this.encrypt ? 'on' : 'off');
+    return this.encrypt;
   }
 
   // ---------- presigned links ----------
@@ -481,6 +490,20 @@ async function writePart(c, part) {
       c.done.then(() => { throw new Error('Temporary chunk file closed unexpectedly.'); }),
     ]);
   }
+}
+
+/**
+ * Whether new uploads are encrypted. The web page's switch and ENCRYPT_FILES in .env both set it, and the
+ * latest change wins: the switch's value is kept in the database, and ENCRYPT_FILES takes over again only
+ * when its value differs from the one seen at the last start (someone changed .env, or the installer did).
+ */
+export function settleEncryption(db, fromEnv = true) {
+  const env = fromEnv ? 'on' : 'off';
+  if (db.getSetting(ENCRYPT_ENV_SETTING) !== env) {
+    db.setSetting(ENCRYPT_ENV_SETTING, env);
+    db.setSetting(ENCRYPT_SETTING, env);
+  }
+  return (db.getSetting(ENCRYPT_SETTING) ?? env) !== 'off';
 }
 
 /**

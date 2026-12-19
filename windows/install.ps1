@@ -253,6 +253,15 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
     }
   }
 
+  # Whether new uploads are encrypted, as Relay Box will see it (the switch on the web page and ENCRYPT_FILES
+  # in .env: the latest change wins); with 'on' or 'off', sets it. $null when it cannot tell.
+  function Invoke-Encryption([string]$node, [string[]]$argv = @()) {
+    Push-Location $Root
+    try { $r = Invoke-Native $node (@((Join-Path $App 'scripts\encryption.js')) + $argv) } finally { Pop-Location }
+    $v = @($r.Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -in @('on', 'off') }) | Select-Object -Last 1
+    if ($r.Code -eq 0 -and $v) { $v } else { $null }
+  }
+
   function Read-Settings([hashtable]$cur) {
     $isNew = -not $cur.Count
     if ($isNew) {
@@ -360,8 +369,11 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
   }
 
   # Asks the settings questions for an existing install and writes only what changed.
-  function Edit-EnvFile([string]$path) {
+  function Edit-EnvFile([string]$path, [string]$node) {
     $cur = Read-EnvFile $path
+    $envEnc = ConvertTo-OnOff "$($cur['ENCRYPT_FILES'])" 'on'
+    $inForce = Invoke-Encryption $node
+    if ($inForce) { $cur['ENCRYPT_FILES'] = $inForce }
     $s = Read-Settings $cur
     $changes = [ordered]@{}
     if ($s.apiId -ne "$($cur['TG_API_ID'])") { $changes['TG_API_ID'] = @('api_id', $s.apiId) }
@@ -370,7 +382,13 @@ if (sig && fs.existsSync(sig) && fs.statSync(sig).size > 0) {
     if ($s.title -cne $curTitle) { $changes['TG_CHANNEL_TITLE'] = @('channel name', $s.title) }
     $curTime = if ($cur['TG_BACKUP_TIME']) { $cur['TG_BACKUP_TIME'] } else { '03:00' }
     if ($s.backupTime -ne $curTime) { $changes['TG_BACKUP_TIME'] = @('backup time', $s.backupTime) }
-    if ($s.encrypt -ne (ConvertTo-OnOff "$($cur['ENCRYPT_FILES'])" 'on')) { $changes['ENCRYPT_FILES'] = @("file encryption ($($s.encrypt))", $s.encrypt) }
+    $encChanged = $s.encrypt -ne (ConvertTo-OnOff "$($cur['ENCRYPT_FILES'])" 'on')
+    # .env and the web page's switch agree afterwards, so neither overrides the other at the next start.
+    if ($encChanged -or $s.encrypt -ne $envEnc) {
+      Set-EnvValue $path 'ENCRYPT_FILES' $s.encrypt
+      [void](Invoke-Encryption $node @($s.encrypt))
+    }
+    if ($encChanged) { $changes['ENCRYPT_FILES'] = @("file encryption ($($s.encrypt))", $s.encrypt) }
     if ($s.password -and $s.password -cne "$($cur['WEB_PASSWORD'])") { $changes['WEB_PASSWORD'] = @('web password', $s.password) }
     if (-not $changes.Count) { Write-Note "No changes. Keeping your settings in $path"; return $null }
     foreach ($k in $changes.Keys) { Set-EnvValue $path $k $changes[$k][1] }
@@ -542,7 +560,7 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
     $existing = Test-Path $EnvFile
     if (-not (Test-Path $EnvFile)) { $madePassword = New-EnvFile $EnvFile }
     elseif ($Updating) { Write-Note "Keeping your settings in $EnvFile"; $madePassword = Repair-ShortPassword $EnvFile }
-    else { $madePassword = Edit-EnvFile $EnvFile }
+    else { $madePassword = Edit-EnvFile $EnvFile $node }
     $cfg = Read-EnvFile $EnvFile
     $port = if ($cfg['PORT']) { [int]$cfg['PORT'] } else { 8080 }
     Update-AllowedHosts $node $EnvFile $port $existing
@@ -597,8 +615,10 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
     if ($madePassword) { Write-Note "Password:   $madePassword   (write it down; it is also in $EnvFile)" }
     if ($drive) { Write-Note "Drive:      $drive`: in Explorer (Relay Box)" } elseif (-not $Updating -or (Test-Path $driveSettings)) { Write-Warn 'The drive was not added. Run windows\install-drive.ps1 from the app folder to try again.' }
     Write-Note "S3 keys:    in $EnvFile (for other apps that use S3)"
-    if ((ConvertTo-OnOff "$($cfg['ENCRYPT_FILES'])" 'on') -eq 'on') { Write-Note 'Files:      encrypted before they go to Telegram' }
-    else { Write-Note 'Files:      not encrypted: new files are readable in Telegram (ENCRYPT_FILES=off)' }
+    $enc = Invoke-Encryption $node
+    if (-not $enc) { $enc = ConvertTo-OnOff "$($cfg['ENCRYPT_FILES'])" 'on' }
+    if ($enc -eq 'on') { Write-Note 'Files:      encrypted before they go to Telegram' }
+    else { Write-Note 'Files:      not encrypted: new files are readable in Telegram' }
     if ("$($cfg['TG_BACKUP'])".Trim().ToLower() -notin @('off', 'no', 'false', '0')) {
       $bt = if ($cfg['TG_BACKUP_TIME']) { $cfg['TG_BACKUP_TIME'] } else { '03:00' }
       $ch = if ($cfg['TG_CHANNEL_TITLE']) { $cfg['TG_CHANNEL_TITLE'] } else { 'Relay Box Storage' }

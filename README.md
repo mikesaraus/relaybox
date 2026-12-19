@@ -11,8 +11,9 @@ apps work with it unchanged.
 - **Windows drive letter:** your buckets as folders in Explorer.
 - **Private:** everything is encrypted (AES-256-GCM) before it leaves your machine, file names and
   backups included. Large files are split into pieces, so there is no size limit.
-- **Or open them in Telegram:** with `ENCRYPT_FILES=off`, files go to Telegram as they are, under their own
-  names, so the Telegram app can show photos and play videos. Faster, but Telegram can read them too.
+- **Or open them in Telegram:** switch off **Encrypt new files** on the web page (or set `ENCRYPT_FILES=off`)
+  and files go to Telegram as they are, under their own names, so the Telegram app can show photos and
+  play videos. Faster, but Telegram can read them too.
 - **Backed up daily:** the index of your files goes to a second Telegram channel, `[BACKUP] <name>`
   (encrypted, unless file encryption is off).
 

@@ -1,4 +1,5 @@
 // JSON API and static files for the web UI.
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -11,6 +12,11 @@ import { createSessions, sessionCookie, clearCookies } from './auth.js';
 import { createLoginThrottle } from './throttle.js';
 import { clientAddress, hstsHeaders } from './security.js';
 import { MIN_WEB_PASSWORD } from '../config.js';
+
+// The running release, shown on the web page (to signed-in users only).
+const VERSION = (() => {
+  try { return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version ?? null; } catch { return null; }
+})();
 
 const PUBLIC_DIR = fileURLToPath(new URL('../../public/', import.meta.url));
 const STATIC = {
@@ -67,7 +73,12 @@ export async function handleWeb(req, res, { config, storage, log = console, web 
       case 'GET /api/session':
         return json(res, 200, { ok: true });
       case 'GET /api/info':
-        return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1', linksCancelledBefore: storage.presignedNotBefore(), encryptFiles: config.encryptFiles !== false });
+        return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1', linksCancelledBefore: storage.presignedNotBefore(), encryptFiles: storage.encrypt !== false, version: VERSION });
+      case 'POST /api/settings/encryption': {
+        const { encrypt } = await readJson(req);
+        if (typeof encrypt !== 'boolean') throw Errors.InvalidArgument('Send {"encrypt": true} or {"encrypt": false}.');
+        return json(res, 200, { encryptFiles: storage.setEncrypt(encrypt) });
+      }
       case 'POST /api/links/cancel':
         return json(res, 200, { cancelledBefore: storage.cancelPresignedLinks() });
       case 'GET /api/buckets':

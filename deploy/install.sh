@@ -268,6 +268,10 @@ free_port() {
   echo 8080
 }
 
+# encryption_state [on|off]: whether new uploads are encrypted, as Relay Box will see it (the switch on the
+# web page and ENCRYPT_FILES in .env: the latest change wins); with on or off, sets it. Fails before install.
+encryption_state() { (cd "$DIR" && runuser -u "$SVC_USER" -- node scripts/encryption.js "$@") 2>/dev/null; }
+
 # on_off VALUE DEFAULT: on or off for yes/no/true/false/1/0 (any case); DEFAULT when VALUE is empty or not one of them.
 on_off() {
   case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
@@ -409,7 +413,9 @@ settings() {
   if [ "$FRESH" = no ]; then
     if [ "${RELAYBOX_SETTINGS:-}" = keep ]; then note "Keeping your settings in $DIR/.env"; fix_short_password; return; fi
     cur_id=$(env_get TG_API_ID); cur_hash=$(env_get TG_API_HASH); cur_title=$(env_get TG_CHANNEL_TITLE)
-    cur_time=$(env_get TG_BACKUP_TIME); cur_pw=$(env_get WEB_PASSWORD); cur_enc=$(on_off "$(env_get ENCRYPT_FILES)" on)
+    cur_time=$(env_get TG_BACKUP_TIME); cur_pw=$(env_get WEB_PASSWORD)
+    cur_enc=$(encryption_state) || cur_enc=''
+    cur_enc=$(on_off "$cur_enc" "$(on_off "$(env_get ENCRYPT_FILES)" on)")
     default_title=${cur_title:-$default_title}; default_time=${cur_time:-$default_time}
     if [ "$asking" = yes ]; then
       note "Relay Box is already set up. Each question shows the current value: Enter keeps it."
@@ -510,7 +516,12 @@ settings() {
     [ "$api_hash" != "$cur_hash" ] && { set_env TG_API_HASH "$api_hash"; changed+=('api_hash'); }
     [ "$title" != "${cur_title:-Relay Box Storage}" ] && { set_env TG_CHANNEL_TITLE "$title"; changed+=('channel name'); }
     [ "$backup_time" != "${cur_time:-03:00}" ] && { set_env TG_BACKUP_TIME "$backup_time"; changed+=('backup time'); }
-    [ "$encrypt" != "$cur_enc" ] && { set_env ENCRYPT_FILES "$encrypt"; changed+=("file encryption ($encrypt)"); }
+    [ "$encrypt" != "$cur_enc" ] && changed+=("file encryption ($encrypt)")
+    # .env and the web page's switch agree afterwards, so neither overrides the other at the next start.
+    if [ "$encrypt" != "$cur_enc" ] || [ "$(on_off "$(env_get ENCRYPT_FILES)" on)" != "$encrypt" ]; then
+      set_env ENCRYPT_FILES "$encrypt"
+      encryption_state "$encrypt" >/dev/null || true
+    fi
     [ -n "$pw" ] && [ "$pw" != "$cur_pw" ] && { set_env WEB_PASSWORD "$pw"; changed+=('web password'); }
     if [ ${#changed[@]} -eq 0 ]; then note "No changes. Keeping your settings in $DIR/.env"
     else
@@ -758,8 +769,10 @@ summary() {
   note "S3 endpoint:  ${PUBLIC_URL:-http://127.0.0.1:$PORT}   (path-style, any region)"
   note "Access key:   $key"
   note "Secret key:   $secret_hint"
-  if [ "$(on_off "$(env_get ENCRYPT_FILES)" on)" = on ]; then note 'Files:        encrypted before they go to Telegram'
-  else note 'Files:        not encrypted: new files are readable in Telegram (ENCRYPT_FILES=off)'; fi
+  local enc
+  enc=$(encryption_state) || enc=''
+  if [ "$(on_off "$enc" "$(on_off "$(env_get ENCRYPT_FILES)" on)")" = on ]; then note 'Files:        encrypted before they go to Telegram'
+  else note 'Files:        not encrypted: new files are readable in Telegram'; fi
   local bt ch
   bt=$(env_get TG_BACKUP_TIME); ch=$(env_get TG_CHANNEL_TITLE)
   case "$(env_get TG_BACKUP | tr '[:upper:]' '[:lower:]')" in

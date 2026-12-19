@@ -548,8 +548,10 @@ allow it), and [rclone](https://rclone.org), which talks to Relay Box over S3.
 ## Encrypted or not
 
 By default Relay Box encrypts every file before it goes to Telegram: in the channel each piece is an
-unreadable `chunk.bin`, and only Relay Box, with your `ENCRYPTION_KEY`, can read it. The installers ask
-about this, or set it in `.env` and restart Relay Box:
+unreadable `chunk.bin`, and only Relay Box, with your `ENCRYPTION_KEY`, can read it. Change it with the
+**Encrypt new files** switch on the web page (it applies to the next upload, no restart), the installers'
+question, or `ENCRYPT_FILES` in `.env` (then restart Relay Box). The latest change wins: the switch's value
+lasts across restarts until `ENCRYPT_FILES` is changed to something else.
 
 | `ENCRYPT_FILES` | In Telegram | Speed | Who can read your files |
 |---|---|---|---|

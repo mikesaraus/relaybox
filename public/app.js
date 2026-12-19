@@ -189,6 +189,7 @@ const nameProblem = (name, what = 'name') => {
 // ---------- login ----------
 function showLogin() {
   $('#app-view').hidden = true;
+  $('#app-version').hidden = true;
   $('#tray').hidden = true;
   $('#login-view').hidden = false;
   $('#login-password').value = '';
@@ -269,6 +270,46 @@ $('#logout').addEventListener('click', async () => {
   if (!choice) return;
   await api(choice === 'alt' ? '/api/logout?everywhere=1' : '/api/logout', { method: 'POST' }).catch(() => {});
   showLogin();
+});
+
+// ---------- file encryption switch ----------
+function showEncryption(on) {
+  $('#encrypt-switch').checked = on;
+  $('#vault').classList.toggle('plain', !on);
+  $('#encrypt-help').textContent = on
+    ? 'Only Relay Box can read them in Telegram.'
+    : 'Off: Telegram can open and read them.';
+}
+
+$('#encrypt-switch').addEventListener('change', async (e) => {
+  const sw = e.currentTarget;
+  const want = sw.checked;
+  sw.checked = !want; // nothing changes until it is confirmed and saved
+  const ok = await confirmDialog(want
+    ? {
+      title: 'Encrypt new files?',
+      text: 'New uploads and the daily backup are encrypted again, so only Relay Box can read them. '
+        + 'Files uploaded while encryption was off stay readable in Telegram: delete them if that matters.',
+      ok: 'Encrypt new files',
+    }
+    : {
+      title: 'Stop encrypting new files?',
+      text: 'New uploads go to Telegram as they are: you can open them in the Telegram app, but Telegram, and anyone '
+        + 'who gets into this Telegram account, can read them. The daily backup is not encrypted either. '
+        + 'Files already stored stay as they are.',
+      ok: 'Stop encrypting',
+    });
+  if (ok !== true) return;
+  sw.disabled = true;
+  try {
+    const r = await api('/api/settings/encryption', { method: 'POST', body: { encrypt: want } });
+    showEncryption(r.encryptFiles);
+    toast(r.encryptFiles ? 'New files are encrypted.' : 'New files are no longer encrypted.');
+  } catch (ex) {
+    toast(ex.message, 'error');
+  } finally {
+    sw.disabled = false;
+  }
 });
 
 $('#cancel-links').addEventListener('click', async () => {
@@ -1410,9 +1451,13 @@ async function startApp() {
   try {
     const info = await api('/api/info');
     $('#s3-key').textContent = info.accessKey;
-    if (info.encryptFiles === false) {
-      $('#vault-note').classList.add('plain');
-      $('#vault-note span').textContent = 'Not encrypted: new files are readable in Telegram';
+    showEncryption(info.encryptFiles !== false);
+    if (info.version) {
+      const v = $('#app-version');
+      v.textContent = `v${info.version}`;
+      v.href = `https://github.com/mikesaraus/relaybox/releases/tag/v${encodeURIComponent(info.version)}`;
+      v.title = 'Relay Box version: what is new in it';
+      v.hidden = false;
     }
     setRegion(localStorage.getItem('relaybox:region') || info.region);
     await loadBuckets();
