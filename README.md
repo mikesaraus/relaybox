@@ -12,6 +12,13 @@ apps work with it unchanged.
   split into pieces, so there is no size limit.
 - **Backed up daily:** the index of your files goes to a second Telegram channel, `[BACKUP] <name>`.
 
+![The Relay Box web page: buckets in the sidebar, and the folders and files of the photos bucket with their sizes](docs/images/files-light.png)
+
+<p>
+  <img src="docs/images/files-dark.png" alt="The dark theme, showing a bucket of videos" width="49%">
+  <img src="docs/images/preview-dark.png" alt="A photo open in the preview, with a Download button" width="49%">
+</p>
+
 ## Install
 
 You need Telegram API keys: sign in at <https://my.telegram.org>, open *API development tools*, create
