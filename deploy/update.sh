@@ -73,7 +73,7 @@ main() {
   trap 'rm -rf "$TMP"' EXIT
   # The installer of that release, so the installer and the files it installs always match.
   fetch_to "$RAW_URL/v$latest/deploy/install.sh" "$TMP/install.sh" || die 'Could not download the installer. Try again.'
-  RELAYBOX_DIR=$dir RELAYBOX_HTTPS=${RELAYBOX_HTTPS:-none} bash "$TMP/install.sh"
+  RELAYBOX_DIR=$dir RELAYBOX_HTTPS=${RELAYBOX_HTTPS:-none} RELAYBOX_SETTINGS=keep bash "$TMP/install.sh"
 }
 
 # One line, so bash has read all of it before the installer replaces this file.

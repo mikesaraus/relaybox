@@ -66,3 +66,77 @@ test('an expired file reference mid-download is refreshed and the download resum
   assert.ok(got.equals(data.subarray(100)));
   assert.equal(client.calls.getMessages, 2);
 });
+
+/** Stand-in GramJS client for the "[BACKUP]" channel: records channel creation, sends, lists and deletes. */
+function backupClient({ reachable = true, lookupError = 'CHANNEL_INVALID' } = {}) {
+  const calls = { created: [], lookups: 0, sendFile: [], deleted: [] };
+  const messages = [
+    { id: 3, file: { name: 'relaybox-2026-12-19T03-00-00Z.db.gz' } },
+    { id: 2, message: 'a text post' },
+  ];
+  return {
+    calls,
+    async invoke(req) {
+      if (req.className === 'channels.CreateChannel') {
+        calls.created.push({ title: req.title, broadcast: req.broadcast });
+        return { chats: [{ id: 900 + calls.created.length, accessHash: 77 }] };
+      }
+      if (req.className === 'channels.GetChannels') {
+        calls.lookups++;
+        if (!reachable) throw Object.assign(new Error(lookupError), { errorMessage: lookupError });
+        return {};
+      }
+      throw new Error(`unexpected ${req.className}`);
+    },
+    async sendFile(peer, opts) { calls.sendFile.push({ peer, opts }); return { id: 4 }; },
+    async getMessages() { return messages; },
+    async deleteMessages(peer, ids, opts) { calls.deleted.push({ ids, opts }); },
+  };
+}
+
+function settingsDb(initial = {}) {
+  const s = new Map(Object.entries(initial));
+  return { s, getSetting: (k) => s.get(k) ?? null, setSetting: (k, v) => s.set(k, String(v)) };
+}
+
+test('the backup channel is created once, named after the storage channel, and reused', async () => {
+  const client = backupClient();
+  const db = settingsDb();
+  const b = new TelegramBackend(client, db, { channelTitle: 'Mike Files' });
+  const target = await b.backupTarget();
+  assert.equal(target.title, '[BACKUP] Mike Files');
+  assert.deepEqual(client.calls.created, [{ title: '[BACKUP] Mike Files', broadcast: true }]);
+  assert.equal(db.s.get('backup_channel_id'), '901');
+  await b.backupTarget();
+  assert.equal(client.calls.created.length, 1, 'not created twice');
+  assert.equal(client.calls.lookups, 1, 'the saved channel is checked');
+});
+
+test('a deleted backup channel is replaced; other lookup errors are not', async () => {
+  const gone = backupClient({ reachable: false });
+  const b = new TelegramBackend(gone, settingsDb({ backup_channel_id: '5', backup_channel_hash: '6' }), { channelTitle: 'X' });
+  await b.backupTarget();
+  assert.equal(gone.calls.created.length, 1);
+
+  const offline = backupClient({ reachable: false, lookupError: 'Connection closed' });
+  const b2 = new TelegramBackend(offline, settingsDb({ backup_channel_id: '5', backup_channel_hash: '6' }), { channelTitle: 'X' });
+  await assert.rejects(b2.backupTarget(), /Connection closed/);
+  assert.equal(offline.calls.created.length, 0, 'no duplicate channel on a network error');
+});
+
+test('backups are sent as named documents with plain captions, listed by file name, and deleted for everyone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tg-'));
+  const file = join(dir, 'b.gz');
+  writeFileSync(file, 'zz');
+  const client = backupClient();
+  const target = await new TelegramBackend(client, settingsDb(), { channelTitle: 'X' }).backupTarget();
+  assert.equal(await target.send(file, 'relaybox-2026-12-20T03-00-00Z.db.gz', 'Relay Box backup'), 4);
+  const { opts } = client.calls.sendFile[0];
+  assert.equal(opts.file.name, 'relaybox-2026-12-20T03-00-00Z.db.gz');
+  assert.equal(opts.forceDocument, true);
+  assert.equal(opts.parseMode, false);
+  assert.deepEqual(await target.list(), [{ id: 3, name: 'relaybox-2026-12-19T03-00-00Z.db.gz' }]);
+  await target.remove([3]);
+  assert.deepEqual(client.calls.deleted, [{ ids: [3], opts: { revoke: true } }]);
+  rmSync(dir, { recursive: true });
+});

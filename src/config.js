@@ -31,6 +31,7 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
   }
 
   const corsOrigins = parseCorsOrigins(env.CORS_ORIGINS, problems);
+  const tgBackup = parseBackup(env, problems);
 
   if (problems.length) {
     throw new Error(`Invalid configuration (check your .env file):\n  - ${problems.join('\n  - ')}`);
@@ -49,7 +50,28 @@ export function loadConfig(env = process.env, { envFile = '.env' } = {}) {
     chunkSize,
     channelTitle: env.TG_CHANNEL_TITLE?.trim() || 'Relay Box Storage',
     corsOrigins,
+    tgBackup,
   });
+}
+
+// Nightly backup of the file index to the "[BACKUP] <channel>" Telegram channel.
+function parseBackup(env, problems) {
+  const flag = String(env.TG_BACKUP ?? '').trim().toLowerCase();
+  let enabled = true;
+  if (['off', 'no', 'false', '0'].includes(flag)) enabled = false;
+  else if (!['', 'on', 'yes', 'true', '1'].includes(flag)) problems.push('TG_BACKUP must be on or off');
+
+  const rawTime = String(env.TG_BACKUP_TIME ?? '').trim() || '03:00';
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(rawTime);
+  if (!m) problems.push(`TG_BACKUP_TIME must be a time like 03:00 (24-hour clock), not "${rawTime}"`);
+  const hour = m ? Number(m[1]) : 3;
+  const minute = m ? Number(m[2]) : 0;
+
+  const keep = intOr(env.TG_BACKUP_KEEP, 14);
+  if (!(keep >= 1 && keep <= 1000)) problems.push('TG_BACKUP_KEEP must be a number from 1 to 1000');
+
+  const pad = (n) => String(n).padStart(2, '0');
+  return { enabled, time: `${pad(hour)}:${pad(minute)}`, hour, minute, keep };
 }
 
 // Websites whose pages may use the S3 API from the browser: "https://myapp.com,https://www.myapp.com", or "*".

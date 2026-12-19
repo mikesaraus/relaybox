@@ -6,6 +6,7 @@ import { openDb } from './db.js';
 import { Storage } from './storage.js';
 import { TelegramBackend } from './backends/telegram.js';
 import { createServer } from './server.js';
+import { createBackupSchedule, lastBackupRun, runTelegramBackup } from './telegram-backup.js';
 
 let config;
 try {
@@ -33,10 +34,26 @@ const server = createServer({ config, storage });
 server.listen(config.port, config.host, () => {
   const url = `http://${config.host.includes(':') ? `[${config.host}]` : config.host}:${config.port}`;
   console.log(`Relay Box is running.\n  Web:          ${url}\n  S3 endpoint:  ${url}  (path-style, region us-east-1)`);
+  if (config.tgBackup.enabled) {
+    console.log(`  Backups:      the file index goes to the Telegram channel "[BACKUP] ${config.channelTitle}" daily at ${config.tgBackup.time}`);
+  }
 });
+
+// Daily backup of the file index to Telegram, on this server's own Telegram connection. A missed one
+// (the machine was off) runs a minute after the next start.
+const backups = config.tgBackup.enabled
+  ? createBackupSchedule({
+    time: config.tgBackup,
+    lastRun: () => lastBackupRun(db),
+    run: async () => runTelegramBackup({
+      db, dataDir: config.dataDir, tmpDir, target: await backend.backupTarget(), keep: config.tgBackup.keep,
+    }),
+  }).start()
+  : null;
 
 async function shutdown() {
   console.log('\nShutting down…');
+  backups?.stop();
   server.close();
   server.closeAllConnections();
   await backend.close();

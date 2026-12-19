@@ -158,6 +158,68 @@ export class TelegramBackend {
     }
   }
 
+  /**
+   * The "[BACKUP] <channel name>" channel that holds nightly backups of the file index, created on first use.
+   * Returns { title, send(path, name, caption), list(), remove(ids) } for src/telegram-backup.js.
+   */
+  async backupTarget() {
+    const title = `[BACKUP] ${this.config.channelTitle}`.slice(0, 128); // Telegram's limit for a channel name
+    const peer = await this.ensureBackupChannel(title);
+    const client = this.client;
+    return {
+      title,
+      async send(filePath, name, caption) {
+        const size = statSync(filePath).size;
+        const msg = await withFloodRetry(() => client.sendFile(peer, {
+          file: new CustomFile(name, size, filePath),
+          caption,
+          parseMode: false,
+          forceDocument: true,
+        }));
+        return msg.id;
+      },
+      async list() {
+        const msgs = await withFloodRetry(() => client.getMessages(peer, { limit: 1100 }));
+        return msgs.filter((m) => m?.file?.name).map((m) => ({ id: m.id, name: m.file.name }));
+      },
+      async remove(ids) {
+        for (let i = 0; i < ids.length; i += DELETE_BATCH) {
+          const batch = ids.slice(i, i + DELETE_BATCH);
+          await withFloodRetry(() => client.deleteMessages(peer, batch, { revoke: true }));
+        }
+      },
+    };
+  }
+
+  async ensureBackupChannel(title) {
+    let id = this.db.getSetting('backup_channel_id');
+    let hash = this.db.getSetting('backup_channel_hash');
+    if (id && hash) {
+      const input = new Api.InputChannel({ channelId: returnBigInt(id), accessHash: returnBigInt(hash) });
+      try {
+        await withFloodRetry(() => this.client.invoke(new Api.channels.GetChannels({ id: [input] })));
+      } catch (err) {
+        // Deleted, or left: make a new one. Anything else (a network error) must not create a duplicate.
+        if (!/^CHANNEL_/.test(String(err?.errorMessage || ''))) throw err;
+        id = null;
+      }
+    }
+    if (!id || !hash) {
+      const res = await withFloodRetry(() => this.client.invoke(new Api.channels.CreateChannel({
+        title,
+        about: 'Relay Box backups of the file index (data/relaybox.db), one a night. Not encrypted, and it cannot '
+          + 'unlock your files without the encryption key in .env.',
+        broadcast: true,
+      })));
+      const ch = res.chats[0];
+      id = ch.id.toString();
+      hash = ch.accessHash.toString();
+      this.db.setSetting('backup_channel_id', id);
+      this.db.setSetting('backup_channel_hash', hash);
+    }
+    return new Api.InputPeerChannel({ channelId: returnBigInt(id), accessHash: returnBigInt(hash) });
+  }
+
   async close() {
     await this.client.disconnect().catch(() => {});
   }

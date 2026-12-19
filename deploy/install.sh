@@ -6,15 +6,17 @@
 #
 # Installs the latest release into /opt/relaybox, signs it in to Telegram, runs it as a systemd service
 # with a nightly backup, and can set up HTTPS (Tailscale, or your own domain with Caddy). Needs Node.js 26
-# or newer, and offers to install it. Update it later with `sudo relaybox-update` (deploy/update.sh), or
-# run the same command again: settings, data and the Telegram sign-in are kept. Remove it with
-# deploy/uninstall.sh.
+# or newer, and offers to install it. Update it later with `sudo relaybox-update` (deploy/update.sh). Run
+# this command again to change the settings: each question shows the current value and Enter keeps it; the
+# encryption key, S3 keys, data and Telegram sign-in are kept. Remove it with deploy/uninstall.sh.
 #
 # Unattended installs read these instead of asking (pass them as: curl ... | sudo VAR=value bash):
 #   RELAYBOX_TG_API_ID, RELAYBOX_TG_API_HASH, RELAYBOX_WEB_PASSWORD   settings for a new install
 #   RELAYBOX_TG_CHANNEL_TITLE   name of the Telegram channel it creates (default: Relay Box Storage)
+#   RELAYBOX_TG_BACKUP_TIME     daily backup of the file index to Telegram, 24-hour clock (default: 03:00)
 #   RELAYBOX_HTTPS=tailscale|caddy|none   RELAYBOX_DOMAIN=files.example.com   RELAYBOX_LOGIN=no
 #   RELAYBOX_INSTALL_NODE=yes|no   RELAYBOX_DIR=/opt/relaybox   RELAYBOX_SOURCE=<url, .tar.gz or folder>
+#   RELAYBOX_SETTINGS=keep   on an existing install, skip the settings questions (the updater sets it)
 set -euo pipefail
 
 RELEASE_URL="https://github.com/mikesaraus/relaybox/releases/latest/download"
@@ -219,24 +221,79 @@ free_port() {
   echo 8080
 }
 
-write_env() {
+valid_time() { [[ $1 =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; }
+
+# set_env KEY VALUE: put KEY=VALUE in .env in place of KEY's line (or add it); every other line is kept as is.
+set_env() {
+  node -e '
+    const fs = require("node:fs");
+    const [file, key, line] = process.argv.slice(1);
+    const re = new RegExp(`^\\s*${key}\\s*=`);
+    let found = false;
+    const lines = fs.readFileSync(file, "utf8").split("\n").flatMap((l) => {
+      if (!re.test(l)) return [l];
+      if (found) return [];
+      found = true;
+      return [line];
+    });
+    if (!found) lines.splice(lines.at(-1) === "" ? -1 : lines.length, 0, line);
+    fs.writeFileSync(file, lines.join("\n"));' "$DIR/.env" "$1" "$1=$(env_quote "$2")"
+}
+
+# The settings questions. A new install gets a new .env with made-up keys. On an existing one each question
+# shows the current value, Enter keeps it, and only changed values are written: the encryption key, S3 keys
+# and everything else in .env stay as they are. RELAYBOX_SETTINGS=keep (the updater) skips the questions.
+settings() {
   local api_id=${RELAYBOX_TG_API_ID:-} api_hash=${RELAYBOX_TG_API_HASH:-} pw=${RELAYBOX_WEB_PASSWORD:-} port
-  local title=${RELAYBOX_TG_CHANNEL_TITLE:-} default_title='Relay Box Storage'
-  note 'Relay Box needs your Telegram API keys. Get them once at https://my.telegram.org'
-  note '(sign in, then "API development tools"). They stay on this server.'
-  while ! [[ $api_id =~ ^[0-9]+$ ]]; do
-    [ "$HAS_TTY" = yes ] || die 'Set RELAYBOX_TG_API_ID (there is no terminal to ask in).'
-    ask api_id 'api_id'
-  done
-  while ! [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]]; do
-    [ "$HAS_TTY" = yes ] || die 'Set RELAYBOX_TG_API_HASH to the 32-character api_hash.'
-    ask api_hash 'api_hash (hidden as you type)' '' secret
-    [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]] || warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.'
-  done
-  if [ -z "$title" ] && [ "$HAS_TTY" = yes ]; then
+  local title=${RELAYBOX_TG_CHANNEL_TITLE:-} backup_time=${RELAYBOX_TG_BACKUP_TIME:-}
+  local cur_id='' cur_hash='' cur_title='' cur_time='' cur_pw='' default_title='Relay Box Storage' default_time='03:00'
+  local asking=$HAS_TTY changed=()
+  if [ "$FRESH" = no ]; then
+    if [ "${RELAYBOX_SETTINGS:-}" = keep ]; then note "Keeping your settings in $DIR/.env"; return; fi
+    cur_id=$(env_get TG_API_ID); cur_hash=$(env_get TG_API_HASH); cur_title=$(env_get TG_CHANNEL_TITLE)
+    cur_time=$(env_get TG_BACKUP_TIME); cur_pw=$(env_get WEB_PASSWORD)
+    default_title=${cur_title:-$default_title}; default_time=${cur_time:-$default_time}
+    if [ "$asking" = yes ]; then
+      note "Relay Box is already set up. Each question shows the current value: Enter keeps it."
+      note "Your encryption key and S3 keys are never changed."
+    fi
+  else
+    note 'Relay Box needs your Telegram API keys. Get them once at https://my.telegram.org'
+    note '(sign in, then "API development tools"). They stay on this server.'
+  fi
+
+  if [ "$asking" = yes ] && [ -z "$api_id" ]; then
+    while :; do
+      ask api_id 'api_id' "$cur_id"
+      [[ $api_id =~ ^[0-9]+$ ]] && break
+      warn 'The api_id is a number. Try again.'
+    done
+  fi
+  api_id=${api_id:-$cur_id}
+  [[ $api_id =~ ^[0-9]+$ ]] || die 'Set RELAYBOX_TG_API_ID to your api_id (there is no terminal to ask in).'
+
+  if [ "$asking" = yes ] && [ -z "$api_hash" ]; then
+    local hint='hidden as you type'
+    [ -n "$cur_hash" ] && hint='hidden as you type; Enter keeps the current one'
+    while :; do
+      ask api_hash "api_hash ($hint)" '' secret
+      [ -z "$api_hash" ] && [ -n "$cur_hash" ] && break
+      [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]] && break
+      warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.'
+    done
+  fi
+  api_hash=${api_hash:-$cur_hash}
+  [[ $api_hash =~ ^[0-9a-fA-F]{32}$ ]] || die 'Set RELAYBOX_TG_API_HASH to the 32-character api_hash.'
+
+  if [ "$asking" = yes ] && [ -z "$title" ]; then
     printf '\n'
-    note 'Relay Box keeps your files in a private Telegram channel it creates. What should it be called?'
-    note '(Used only when the channel is created. You can rename it in Telegram later.)'
+    if [ "$FRESH" = yes ]; then
+      note 'Relay Box keeps your files in a private Telegram channel it creates. What should it be called?'
+      note '(Used only when the channel is created. You can rename it in Telegram later.)'
+    else
+      note 'Name for the Telegram channels Relay Box creates. It does not rename channels that already exist:'
+      note 'rename those in the Telegram app.'
+    fi
     while :; do
       ask title 'Channel name' "$default_title"
       [ "${#title}" -le 128 ] && break
@@ -245,11 +302,47 @@ write_env() {
   fi
   title=${title:-$default_title}
   [ "${#title}" -le 128 ] || die 'RELAYBOX_TG_CHANNEL_TITLE is longer than the 128 characters Telegram allows.'
-  if [ -z "$pw" ] && [ "$HAS_TTY" = yes ]; then
+
+  if [ "$asking" = yes ] && [ -z "$backup_time" ]; then
     printf '\n'
-    note 'Choose a password for the Relay Box web page.'
-    ask pw 'Password (leave empty to have a long one made up for you)' '' secret
+    note "Each day Relay Box sends a backup of its file index to a second Telegram channel, \"[BACKUP] $title\"."
+    note "When should it run? This server's clock says $(date +%H:%M) now (time zone $(date +%Z)). Use the 24-hour clock."
+    while :; do
+      ask backup_time 'Backup time' "$default_time"
+      valid_time "$backup_time" && break
+      warn 'Use a time like 03:00 or 21:30.'
+    done
   fi
+  backup_time=${backup_time:-$default_time}
+  valid_time "$backup_time" || die "RELAYBOX_TG_BACKUP_TIME must be a time like 03:00, not \"$backup_time\"."
+  [[ $backup_time == ?:?? ]] && backup_time=0$backup_time
+
+  if [ "$asking" = yes ] && [ -z "$pw" ]; then
+    printf '\n'
+    if [ "$FRESH" = yes ]; then
+      note 'Choose a password for the Relay Box web page.'
+      ask pw 'Password (leave empty to have a long one made up for you)' '' secret
+    else
+      ask pw 'Web page password (hidden as you type; Enter keeps the current one)' '' secret
+    fi
+  fi
+
+  if [ "$FRESH" = no ]; then
+    # Write only what differs from .env, so Enter everywhere leaves the file exactly as it was.
+    [ "$api_id" != "$cur_id" ] && { set_env TG_API_ID "$api_id"; changed+=('api_id'); }
+    [ "$api_hash" != "$cur_hash" ] && { set_env TG_API_HASH "$api_hash"; changed+=('api_hash'); }
+    [ "$title" != "${cur_title:-Relay Box Storage}" ] && { set_env TG_CHANNEL_TITLE "$title"; changed+=('channel name'); }
+    [ "$backup_time" != "${cur_time:-03:00}" ] && { set_env TG_BACKUP_TIME "$backup_time"; changed+=('backup time'); }
+    [ -n "$pw" ] && [ "$pw" != "$cur_pw" ] && { set_env WEB_PASSWORD "$pw"; changed+=('web password'); }
+    if [ ${#changed[@]} -eq 0 ]; then note "No changes. Keeping your settings in $DIR/.env"
+    else
+      local list
+      list=$(printf '%s, ' "${changed[@]}")
+      note "Changed: ${list%, }. Saved in $DIR/.env"
+    fi
+    return 0
+  fi
+
   if [ -z "$pw" ]; then pw=$(rand_text 24 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'); MADE_PASSWORD=$pw; fi
   port=$(free_port)
   (
@@ -260,6 +353,7 @@ write_env() {
       echo "TG_API_ID=$api_id"
       echo "TG_API_HASH=$api_hash"
       echo "TG_CHANNEL_TITLE=$(env_quote "$title")"
+      echo "TG_BACKUP_TIME=$backup_time"
       echo "S3_ACCESS_KEY=$(rand_text 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')"
       echo "S3_SECRET_KEY=$(rand_text 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')"
       echo "ENCRYPTION_KEY=$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
@@ -448,7 +542,13 @@ summary() {
   note "S3 endpoint:  ${PUBLIC_URL:-http://127.0.0.1:$PORT}   (path-style, any region)"
   note "Access key:   $key"
   note "Secret key:   $secret_hint"
-  note "Backups:      nightly at 03:00 into $DIR/data/backups"
+  local bt ch
+  bt=$(env_get TG_BACKUP_TIME); ch=$(env_get TG_CHANNEL_TITLE)
+  case "$(env_get TG_BACKUP | tr '[:upper:]' '[:lower:]')" in
+    off | no | false | 0) note "Backups:      nightly at 03:00 into $DIR/data/backups (the Telegram backup is off)" ;;
+    *) note "Backups:      daily at ${bt:-03:00} to the Telegram channel \"[BACKUP] ${ch:-Relay Box Storage}\""
+       note "              and nightly at 03:00 into $DIR/data/backups" ;;
+  esac
   if [ "$SIGNED" != yes ]; then
     printf '\n'
     warn 'Relay Box is not signed in to Telegram yet, so it is not running. Sign in, then start it:'
@@ -462,8 +562,8 @@ summary() {
 
 main() {
   [ "$(id -u)" -eq 0 ] || die "Run it as root: curl -fsSL $RAW_URL/install.sh | sudo bash"
-  [ "$(uname -s)" = Linux ] || die 'This installer is for Linux servers. On Windows use windows/install.ps1; elsewhere see the README.'
-  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || die 'This installer needs systemd. See "Deploy to your VPS" in the README for other ways.'
+  [ "$(uname -s)" = Linux ] || die 'This installer is for Linux servers. On Windows use windows/install.ps1; elsewhere see docs/DEPLOY.md.'
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || die 'This installer needs systemd. For other ways, see "On a server by hand" in docs/DEPLOY.md.'
   say 'Relay Box installer'
   FRESH=yes
   [ -f "$DIR/.env" ] && FRESH=no
@@ -487,7 +587,7 @@ main() {
   note "Relay Box $VERSION is in $DIR"
 
   step 'Settings'
-  if [ "$FRESH" = yes ]; then write_env; else note "Keeping your settings in $DIR/.env"; fi
+  settings
   chown "$SVC_USER:$SVC_USER" "$DIR/.env"
   chmod 600 "$DIR/.env"
   PORT=$(env_get PORT)

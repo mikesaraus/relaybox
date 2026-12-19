@@ -1,80 +1,238 @@
-# Running Relay Box on a server (VPS)
+# Relay Box guide
 
-This guide puts Relay Box on a small always-on Linux server, so you can reach it from anywhere and your
-S3 apps can use it around the clock. It takes about 30 minutes.
+Everything about installing, using and running Relay Box. The [README](../README.md) has the short
+version.
 
-You will end up with:
+**Install**
+- [What you need](#what-you-need)
+- [On a Linux server, with one command](#on-a-linux-server-with-one-command) (recommended)
+- [On a Windows PC](#on-a-windows-pc)
+- [On your own computer (macOS, Linux)](#on-your-own-computer-macos-linux)
+- [On a server by hand: Docker or systemd](#on-a-server-by-hand-docker-or-systemd)
 
-- Relay Box running either in **Docker** (option A) or directly with **Node.js and systemd** using the
-  release files (option B), restarting by itself after crashes and reboots.
-- HTTPS, either private to your own devices (Tailscale) or public on your own domain (Caddy).
-- A nightly backup of the file index, plus a way to copy it to your own computer.
+**Use**
+- [The web page](#the-web-page)
+- [S3 tools](#s3-tools)
+- [Your own apps](#your-own-apps)
+- [Windows drive letter](#windows-drive-letter)
 
-> **The quick way: one command.** On the server, as root or with sudo:
->
-> ```sh
-> curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo bash
-> ```
->
-> It does option B for you: steps 1 to 4, HTTPS (step 5A or 5B, your choice), and the nightly backup
-> (step 7, as a systemd timer instead of cron). Update it with `sudo relaybox-update`; `deploy/uninstall.sh` removes it.
-> The rest of this guide covers Docker and doing each step by hand.
+**Run**
+- [Backups and restoring](#backups-and-restoring)
+- [Updating](#updating)
+- [Changing settings](#changing-settings)
+- [Everyday commands](#everyday-commands)
+- [Removing it](#removing-it)
+- [Troubleshooting](#troubleshooting)
+- [How it works](#how-it-works)
+- [Things to know](#things-to-know)
 
-Steps marked **A** or **B** apply to that option only. Everything else is the same for both.
+---
 
-## Before you start
+# Install
 
-**A server.** Any VPS from Hetzner, DigitalOcean, Vultr, Linode or similar, running **Ubuntu 24.04**:
+## What you need
 
-| | Minimum | Why |
-|---|---|---|
-| CPU / RAM | 1 vCPU, 1 GB | Relay Box itself is light: encryption and the upload to Telegram are the main work. |
-| Disk | 20 GB **plus 2× your largest single upload**, up to about 4 GB per upload | Each upload is held on disk briefly, in pieces of up to about 1.9 GB, while it is encrypted and sent to Telegram. |
-| Location | Anywhere | Pick one close to you for faster uploads and downloads. |
+- **Telegram API keys.** Sign in at <https://my.telegram.org>, open *API development tools* and create
+  an app (any name; platform "Desktop" is fine). Note the **api_id** (a number) and **api_hash**
+  (32 letters and digits). They stay on your machine.
+- **Your phone with Telegram**, for the sign-in code (and your two-step verification password, if you
+  use one).
+- **Node.js 26 or newer.** The Linux installer offers to install it; on Windows, get it from
+  <https://nodejs.org/en/download> (or `winget install OpenJS.NodeJS.LTS`).
 
-**Pick how you will run it:**
+Relay Box creates a private Telegram channel to hold your files (named **Relay Box Storage** unless you
+choose another name). Don't post in it: every message is part of a stored file.
+
+> **Never run two copies of Relay Box on the same data.** Each copy keeps its own file index, so files
+> uploaded through one are invisible to the other. When you move Relay Box, stop the old copy first.
+
+## On a Linux server, with one command
+
+For a small always-on server (VPS) from Hetzner, DigitalOcean, Vultr, Linode or similar, so you can
+reach Relay Box from anywhere and your apps can use it around the clock.
+
+| | Minimum |
+|---|---|
+| System | Ubuntu 22.04 or 24.04, or Debian 12 or 13 (anything with systemd) |
+| CPU / RAM | 1 vCPU, 1 GB |
+| Disk | 20 GB **plus 2× your largest single upload** (up to about 4 GB): each upload is held on disk briefly while it is encrypted and sent to Telegram |
+
+**1. Already using Relay Box on another computer?** Keep your files and Telegram sign-in by copying
+your settings and data folder to the server first. Stop Relay Box on that computer, then, in its
+Relay Box folder:
+
+```sh
+ssh root@YOUR_SERVER_IP mkdir -p /opt/relaybox
+rsync -av --exclude tmp .env data root@YOUR_SERVER_IP:/opt/relaybox/
+```
+
+Don't start the old copy again afterwards. Starting fresh? Skip this.
+
+**2. On the server**, as root or with sudo:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo bash
+```
+
+It installs the latest release into `/opt/relaybox` (checking its checksum) and asks, in order:
+
+1. **Node.js 26**, if it is missing: answer yes and it installs it.
+2. **Settings** (skipped when you copied a `.env`):
+   - your `api_id`, then your `api_hash` (hidden as you type);
+   - the **channel name**: press Enter to keep `Relay Box Storage`, or type your own;
+   - the **backup time** for the daily backup to Telegram: press Enter to keep `03:00`. It shows the
+     server's current time and time zone (often UTC on a VPS), so you can pick a quiet hour;
+   - a **web password**: leave it empty and a long one is made up for you.
+
+   It makes up the S3 keys and the encryption key itself, and saves everything in
+   `/opt/relaybox/.env`, readable only by Relay Box and root.
+3. **Telegram sign-in** (skipped when you copied `data`): your phone number in international format
+   (`+63…`), the code Telegram sends you, and your two-step password if you have one.
+4. **HTTPS**, how you will reach it:
+
+   | | 1) Tailscale (recommended) | 2) Your own domain | 3) Not now |
+   |---|---|---|---|
+   | Who can reach it | Only your own devices with Tailscale | Anyone on the internet (they still need your password and keys) | Only the server itself (use an SSH tunnel) |
+   | You need | A free Tailscale account | A domain with an **A record** pointing at the server, made beforehand | Nothing |
+   | Address | `https://<server>.<tailnet>.ts.net` | `https://files.example.com` | `http://127.0.0.1:8080` on the server |
+
+   - **Tailscale:** it prints a login link; open it and approve the server. Then install Tailscale on
+     your computer and phone with the same account. The first time, Tailscale may ask you to enable
+     HTTPS for your tailnet: follow its link.
+   - **Your domain:** it installs Caddy, which gets the HTTPS certificate by itself. If your VPS
+     provider has its own firewall panel, open ports **80** and **443** there too.
+   - **Not now:** run the install command again later to choose.
+
+At the end it prints your **web address**, the **password** (if it made one up), the **S3 endpoint**
+and the **access key**. Show the secret key with `sudo grep S3_SECRET_KEY /opt/relaybox/.env`.
+
+It also sets up:
+
+- the `relaybox` systemd service, which runs Relay Box as its own user, restarts it after crashes and
+  starts it after reboots;
+- two daily backups of the file index (see [Backups](#backups-and-restoring)): one to the
+  `[BACKUP] <channel name>` Telegram channel at the time you chose, and one on the server at 03:00;
+- the `relaybox-update` command (see [Updating](#updating)).
+
+**3. Turn on the firewall** if the server doesn't have one yet (the installer opens ports 80 and 443
+itself when you choose your own domain):
+
+```sh
+ufw allow OpenSSH && ufw --force enable
+```
+
+**4. Back up `/opt/relaybox/.env` now**, somewhere other than the server (see
+[Backups](#backups-and-restoring)). It holds the encryption key.
+
+**To change your answers later**, run the install command again: see
+[Changing settings](#changing-settings).
+
+**Unattended installs** read their answers from variables instead of asking:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo \
+  RELAYBOX_TG_API_ID=12345 RELAYBOX_TG_API_HASH=0123456789abcdef0123456789abcdef \
+  RELAYBOX_TG_CHANNEL_TITLE='Relay Box Storage' RELAYBOX_HTTPS=none RELAYBOX_LOGIN=no bash
+```
+
+| Variable | Meaning |
+|---|---|
+| `RELAYBOX_TG_API_ID`, `RELAYBOX_TG_API_HASH` | Telegram API keys (new installs) |
+| `RELAYBOX_TG_CHANNEL_TITLE` | Name of the storage channel (default `Relay Box Storage`) |
+| `RELAYBOX_TG_BACKUP_TIME` | Time of the daily backup to Telegram, 24-hour clock (default `03:00`) |
+| `RELAYBOX_WEB_PASSWORD` | Web password (default: made up) |
+| `RELAYBOX_HTTPS` | `tailscale`, `caddy` or `none` |
+| `RELAYBOX_DOMAIN` | Your domain, with `RELAYBOX_HTTPS=caddy` |
+| `RELAYBOX_LOGIN=no` | Skip the Telegram sign-in (do it later, see [Troubleshooting](#troubleshooting)) |
+| `RELAYBOX_INSTALL_NODE` | `yes` or `no`: install Node.js without asking |
+| `RELAYBOX_DIR` | Install folder (default `/opt/relaybox`) |
+| `RELAYBOX_SOURCE` | Install from a release URL, `.tar.gz` file or folder instead of the latest release |
+| `RELAYBOX_SETTINGS=keep` | On an existing install, skip the settings questions (`relaybox-update` sets it) |
+
+## On a Windows PC
+
+Two installers, in PowerShell (a normal window is fine):
+
+**The whole of Relay Box on the PC.** Installs the server, signs it in to Telegram, starts it in the
+background each time you sign in to Windows, and adds the drive letter. It stops with instructions if
+Node.js 26 is missing or too old.
+
+```powershell
+irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/install.ps1 | iex
+```
+
+It asks for your `api_id` and `api_hash`, the channel name (Enter keeps `Relay Box Storage`), the time
+of the daily backup to Telegram (Enter keeps `03:00`; if the PC is off then, it runs soon after it is back
+on) and a web password (empty: one is made up), and makes up the S3 keys and encryption key. Everything lives in
+`%LOCALAPPDATA%\RelayBox`; back up the `.env` file and `data` folder there. The web page is
+<http://127.0.0.1:8080>.
+
+**Only the drive letter**, for a Relay Box running somewhere else (for example your server):
+
+```powershell
+irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/install-drive.ps1 | iex
+```
+
+It asks for the Relay Box address and the S3 keys. See [Windows drive letter](#windows-drive-letter).
+
+**Without internet access to GitHub:** copy the project folder or an unpacked release to the PC and run
+`powershell -ExecutionPolicy Bypass -File windows\install.ps1` from inside it.
+
+Each installation keeps its own list of files, so run one Relay Box per Telegram account, or give each
+its own channel name.
+
+## On your own computer (macOS, Linux)
+
+1. **Get Relay Box.** Download `relaybox.tar.gz` (or `.zip`) from the
+   [latest release](https://github.com/mikesaraus/relaybox/releases/latest) and unpack it (the packages
+   it needs are included), or clone the source:
+   ```sh
+   git clone https://github.com/mikesaraus/relaybox.git && cd relaybox
+   npm install
+   ```
+2. **Configure.**
+   ```sh
+   cp .env.example .env
+   openssl rand -hex 32     # paste the output as ENCRYPTION_KEY
+   ```
+   Fill in `.env`: the Telegram `api_id` and `api_hash`, an S3 access key and secret key of your
+   choosing, the encryption key and a web password. `.env.example` explains every setting.
+3. **Sign in to Telegram once.**
+   ```sh
+   npm run login
+   ```
+4. **Start it.**
+   ```sh
+   npm start
+   ```
+   Open <http://127.0.0.1:8080> and sign in with your web password.
+
+By default only apps on this computer can connect. To let other machines on your network, or Docker
+containers, connect, set `HOST=0.0.0.0` in `.env` and use this computer's LAN address. Keep it off the
+public internet unless it is behind HTTPS.
+
+## On a server by hand: Docker or systemd
+
+The one-line installer does option B for you. Do it by hand to use Docker, or to see each step.
 
 | | A. Docker | B. Without Docker |
 |---|---|---|
 | Installs | Docker | Node.js 26 |
 | Gets Relay Box from | The source code (`git clone`) | The release files (no source, packages included) |
-| Updates | `git pull`, then rebuild | `sudo relaybox-update` (or download the new release) |
-| Best for | If you already use Docker | The smallest setup, and servers without Docker |
+| On the server | The full source | Only what runs |
+| Updates | `git pull`, then rebuild | Download the new release |
 
-**Pick how you will reach it:**
+Steps marked **A** or **B** apply to that option only.
 
-| | 5A. Private, with Tailscale (recommended) | 5B. Public, with your own domain |
-|---|---|---|
-| Who can reach it | Only your own devices that have Tailscale | Anyone on the internet (they still need your password and keys) |
-| You need | A free Tailscale account | A domain name you can add DNS records to |
-| HTTPS | Automatic (`https://<server>.<tailnet>.ts.net`) | Automatic, from Caddy |
-| Best for | Just you, on your own laptop and phone | Apps or servers that can't run Tailscale |
-
-**From your computer you need:** your `.env` file if you already use Relay Box (or the values for a new
-one: see `.env.example`), and your `data/` folder if you want to keep what you have already stored.
-
-> **Never run two copies of Relay Box on the same data.** Once the server is running, stop the copy on
-> your computer. Each copy keeps its own file index, so files uploaded through one would be invisible to
-> the other.
-
----
-
-## 1. Prepare the server
-
-Connect from your computer (your provider shows the IP address and the root login):
+### 1. Prepare the server
 
 ```sh
 ssh root@YOUR_SERVER_IP
-```
-
-Update it and turn on the firewall (SSH only for now):
-
-```sh
 apt update && apt upgrade -y
 ufw allow OpenSSH && ufw --force enable
 ```
 
-**A. Docker:** install Docker.
+**A. Docker:**
 
 ```sh
 curl -fsSL https://get.docker.com | sh
@@ -90,57 +248,39 @@ node --version                # should print v26 or newer
 useradd --system --home /opt/relaybox --shell /usr/sbin/nologin relaybox
 ```
 
-## 2. Get Relay Box
-
-**A. Docker:** get the source code.
+### 2. Get Relay Box
 
 ```sh
-git clone https://github.com/mikesaraus/relaybox.git /opt/relaybox
+git clone https://github.com/mikesaraus/relaybox.git /opt/relaybox                  # A
 ```
 
-**B. Without Docker:** get the latest release files.
-
 ```sh
-mkdir -p /opt/relaybox && cd /opt/relaybox
+mkdir -p /opt/relaybox && cd /opt/relaybox                                           # B
 curl -fsSL https://github.com/mikesaraus/relaybox/releases/latest/download/relaybox.tar.gz | tar -xz --strip-components=1
-ls                            # src, public, scripts, node_modules, deploy, .env.example ...
 ```
 
-**Settings.** If you already use Relay Box, send your `.env` from your **computer**:
-
-```sh
-scp .env root@YOUR_SERVER_IP:/opt/relaybox/.env
-```
-
-For a new setup, create it on the **server** and fill in the six required values (`.env.example`
-explains each one; `openssl rand -hex 32` makes an `ENCRYPTION_KEY`):
+**Settings.** If you already use Relay Box, send your `.env` from your computer:
+`scp .env root@YOUR_SERVER_IP:/opt/relaybox/.env`. For a new setup, create it on the server and fill in
+the required values (`openssl rand -hex 32` makes an `ENCRYPTION_KEY`):
 
 ```sh
 cd /opt/relaybox && cp .env.example .env && nano .env
+chmod 600 .env
+chown relaybox:relaybox .env                  # B only
 ```
 
-Then lock it down so only Relay Box can read it:
+Leave `HOST`, `PORT` and `DATA_DIR` as they are (with Docker, the compose file sets them).
 
-```sh
-chmod 600 /opt/relaybox/.env
-chown relaybox:relaybox /opt/relaybox/.env     # B only
-```
+### 3. Bring your data, or sign in
 
-Leave `HOST`, `PORT` and `DATA_DIR` as they are. (With Docker, the compose file sets them itself.)
-
-## 3. Bring your data, or start fresh
-
-**To keep what you already stored** (recommended if you have used Relay Box before): stop Relay Box on
-your computer first (Ctrl+C), then copy the data folder from your **computer**:
+**To keep what you already stored:** stop Relay Box on your computer, then from your computer:
 
 ```sh
 rsync -av --exclude tmp ./data/ root@YOUR_SERVER_IP:/opt/relaybox/data/
 ```
 
-That includes your Telegram sign-in, so you don't need to sign in again. Telegram may show a
-"new login" notice from the server's location; that is expected.
-
-Then give the data folder to the user that runs Relay Box, on the **server**:
+That includes your Telegram sign-in. Telegram may show a "new login" notice from the server's location;
+that is expected. Then, on the server, give the folder to the user that runs Relay Box:
 
 ```sh
 mkdir -p /opt/relaybox/data
@@ -148,9 +288,7 @@ chown -R 1000:1000 /opt/relaybox/data               # A: the user inside the con
 chown -R relaybox:relaybox /opt/relaybox/data       # B
 ```
 
-**To start fresh instead**, create the folder as above, then sign in to Telegram on the server. It asks
-for your phone number, the code Telegram sends you, and your two-step verification password if you have
-one:
+**To start fresh:** create and `chown` the folder as above, then sign in:
 
 ```sh
 cd /opt/relaybox
@@ -158,33 +296,22 @@ docker compose run --rm relaybox node scripts/login.js     # A
 sudo -u relaybox node scripts/login.js                     # B
 ```
 
-## 4. Start it
-
-**A. Docker:**
+### 4. Start it
 
 ```sh
-cd /opt/relaybox
-docker compose up -d --build
+cd /opt/relaybox && docker compose up -d --build             # A
 docker compose ps             # "healthy" after about 30 seconds
-docker compose logs -f        # Ctrl+C to stop watching; it keeps running
 ```
-
-**B. Without Docker:** install the systemd service that comes with the release.
 
 ```sh
-cp /opt/relaybox/deploy/relaybox.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now relaybox
+cp /opt/relaybox/deploy/relaybox.service /etc/systemd/system/  # B
+systemctl daemon-reload && systemctl enable --now relaybox
 systemctl status relaybox     # "active (running)"
-journalctl -u relaybox -f     # Ctrl+C to stop watching; it keeps running
 ```
 
-Relay Box now listens on `127.0.0.1:8080` on the server. That address is reachable only from the
-server itself, so the next step decides how you reach it.
+Relay Box now listens on `127.0.0.1:8080`, reachable only from the server itself. Choose how to reach it:
 
-## 5A. Reach it privately with Tailscale (recommended)
-
-On the **server**:
+### 5A. Privately, with Tailscale
 
 ```sh
 curl -fsSL https://tailscale.com/install.sh | sh
@@ -193,33 +320,25 @@ tailscale serve --bg 8080     # HTTPS on your tailnet, kept across reboots
 tailscale serve status        # shows your address, e.g. https://relaybox.tail1234.ts.net
 ```
 
-The first time, `tailscale serve` may ask you to enable HTTPS for your tailnet. Follow its link.
+Install Tailscale on your computer and phone with the same account, then open that address. Nothing is
+open to the public internet.
 
-Install Tailscale on your computer and phone and sign in with the same account. Then open the address
-from `tailscale serve status`. Nothing is open to the public internet: the firewall still only allows SSH.
+### 5B. Publicly, on your own domain
 
-## 5B. Or reach it publicly on your own domain
-
-1. At your domain's DNS provider, add an **A record**, e.g. `files.example.com`, pointing to
-   `YOUR_SERVER_IP`. Wait until `ping files.example.com` shows that IP.
-2. On the **server**, open the web ports:
-
-   ```sh
-   ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp
-   ```
-
+1. At your DNS provider, add an **A record** such as `files.example.com` pointing to the server. Wait
+   until `ping files.example.com` shows the server's IP.
+2. Open the web ports: `ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp`
 3. Put Caddy in front. It gets the HTTPS certificate by itself.
 
    **A. Docker:** Caddy is already in the compose file.
 
    ```sh
    echo 'RELAYBOX_DOMAIN=files.example.com' >> /opt/relaybox/.env
-   cd /opt/relaybox
-   docker compose --profile public up -d --build
+   cd /opt/relaybox && docker compose --profile public up -d --build
    docker compose --profile public logs -f caddy   # look for "certificate obtained successfully"
    ```
 
-   **B. Without Docker:** install Caddy and point it at Relay Box.
+   **B. Without Docker:**
 
    ```sh
    apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
@@ -240,95 +359,257 @@ from `tailscale serve status`. Nothing is open to the public internet: the firew
 
 4. Open `https://files.example.com`.
 
-Because anyone can reach the sign-in page, use a long random `WEB_PASSWORD` (for example the output of
-`openssl rand -base64 24`) and a random `S3_SECRET_KEY`. After changing `.env`, restart Relay Box (see
-"Everyday commands").
+Because anyone can reach the sign-in page, use a long random `WEB_PASSWORD` (for example
+`openssl rand -base64 24`) and a random `S3_SECRET_KEY`.
 
-## 6. Connect your apps
+### 6. Nightly backup
 
-Use the same settings as before, with the new address:
+See [Backups and restoring](#backups-and-restoring) for the cron line.
+
+---
+
+# Use
+
+## The web page
+
+Open your Relay Box address and sign in with `WEB_PASSWORD`. Buckets are the top-level folders. You can:
+
+- create buckets and folders, and rename a folder by clicking its name in the title;
+- upload by button or by dragging files in; download, preview images and play videos in the browser;
+- select several items to move (also between buckets, or by dragging onto a folder) or delete them;
+- search the current folder and everything inside it;
+- see folder sizes, and switch between light, dark and system theme;
+- find your S3 settings under **Connect S3 tools**.
+
+## S3 tools
+
+Relay Box *is* the S3 server: nothing goes to Amazon. Any tool or app that speaks S3 can use it, and
+the files end up encrypted in your Telegram channel. Give it these settings:
 
 | Setting | Value |
 |---|---|
-| Endpoint | `https://relaybox.tail1234.ts.net` (5A) or `https://files.example.com` (5B) |
-| Access key / secret key | `S3_ACCESS_KEY` / `S3_SECRET_KEY` from `.env` |
-| Region | `us-east-1` (any value works) |
-| Path-style addressing | on |
+| Endpoint | Your Relay Box address, for example `https://files.example.com` or `http://127.0.0.1:8080` |
+| Access key | `S3_ACCESS_KEY` from Relay Box's `.env` |
+| Secret key | `S3_SECRET_KEY` from Relay Box's `.env` |
+| Region | `us-east-1` (any name works; this one is the safest default) |
+| Path-style addressing | on (often called "force path style") |
 
-If your app's web pages upload files straight to Relay Box, or read them with `fetch()`, allow your app's
-websites in `/opt/relaybox/.env` and restart Relay Box:
+Create the bucket first (on the web page, or with the tool if it can). The examples use
+`http://127.0.0.1:8080`; use your own address.
 
+**AWS CLI** (Amazon's S3 client, here talking only to Relay Box)
 ```sh
-echo 'CORS_ORIGINS=https://myapp.com,https://www.myapp.com' >> /opt/relaybox/.env
+aws configure --profile relaybox          # your S3_ACCESS_KEY / S3_SECRET_KEY, region us-east-1
+aws configure set s3.multipart_chunksize 512MB --profile relaybox
+aws --profile relaybox --endpoint-url http://127.0.0.1:8080 s3 mb s3://backups
+aws --profile relaybox --endpoint-url http://127.0.0.1:8080 s3 cp ./video.mp4 s3://backups/
+aws --profile relaybox --endpoint-url http://127.0.0.1:8080 s3 sync ./photos s3://backups/photos
 ```
 
-See "Using it from your app" in the README for presigned links (the signed links browsers use). To use
-the server as a drive letter on Windows, see "Use it on Windows" in the README.
-
-## 7. Backups
-
-Your files are in Telegram, but **the file index (`data/relaybox.db`) is the only map to them**. Without
-it, and without `ENCRYPTION_KEY`, the files cannot be found or decrypted. Back up both.
-
-**Nightly backup on the server.** This makes a safe copy while Relay Box keeps running, and keeps the
-newest 14 (set `KEEP` in `.env` to change that):
-
-```sh
-crontab -e
+**rclone** (`~/.config/rclone/rclone.conf`)
+```ini
+[relaybox]
+type = s3
+provider = Other
+access_key_id = YOUR_S3_ACCESS_KEY
+secret_access_key = YOUR_S3_SECRET_KEY
+endpoint = http://127.0.0.1:8080
+region = us-east-1
+force_path_style = true
+chunk_size = 512M
 ```
 
-Add one line:
-
-```
-# A. Docker
-0 3 * * * cd /opt/relaybox && docker compose exec -T relaybox node scripts/backup.js >> /var/log/relaybox-backup.log 2>&1
-# B. Without Docker
-0 3 * * * cd /opt/relaybox && sudo -u relaybox node scripts/backup.js >> /var/log/relaybox-backup.log 2>&1
-```
-
-Test it once by hand (run the command after `0 3 * * *`), then check `ls /opt/relaybox/data/backups/`.
-
-**Copy the backups off the server** (a backup that only lives on the server goes down with it). From your
-**computer**:
-
-```sh
-rsync -av root@YOUR_SERVER_IP:/opt/relaybox/data/backups/ ~/RelayBoxBackups/
+**Node.js** (`@aws-sdk/client-s3`)
+```js
+import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+const s3 = new S3Client({
+  endpoint: "http://127.0.0.1:8080", region: "us-east-1", forcePathStyle: true,
+  credentials: { accessKeyId: "YOUR_S3_ACCESS_KEY", secretAccessKey: "YOUR_S3_SECRET_KEY" },
+});
+await s3.send(new PutObjectCommand({ Bucket: "backups", Key: "hello.txt", Body: "hi" }));
 ```
 
-Run that every week or so, or set it up as a scheduled job.
+**Python** (boto3)
+```python
+import boto3
+s3 = boto3.client("s3", endpoint_url="http://127.0.0.1:8080",
+                  aws_access_key_id="...", aws_secret_access_key="...", region_name="us-east-1",
+                  config=boto3.session.Config(s3={"addressing_style": "path"}))
+```
 
-**Keep `ENCRYPTION_KEY` in your password manager.** It is not in the backups, by design.
+**Use large parts.** Every multipart part becomes at least one Telegram message. The AWS CLI (8 MB
+parts) and rclone (5 MB parts) would otherwise turn one large file into thousands of messages and hit
+Telegram's rate limits, hence the 512 MB settings above. For files over a few hundred MB, prefer tools
+that use multipart uploads: a plain upload is answered only after its last piece has reached Telegram.
 
-### Restoring
+**Supported:** list, create, delete and head bucket; bucket location; list objects (v1 and v2, prefix,
+delimiter, pagination); put, get, head and delete object; ranged GET; bulk delete; copy; multipart
+uploads; user metadata (`x-amz-meta-*`); presigned URLs; SigV4 auth, including the streaming
+`aws-chunked` uploads newer SDKs send. **Not supported:** ACLs, policies, versioning, tagging,
+lifecycle rules, UploadPartCopy, and setting CORS through the S3 API (use `CORS_ORIGINS` instead).
 
-1. Stop Relay Box: `docker compose stop relaybox` (A) or `systemctl stop relaybox` (B).
-2. Replace the index with a backup:
+## Your own apps
+
+Point your app's S3 settings at Relay Box:
+
+```env
+S3_ENDPOINT=https://files.example.com     # your Relay Box address, no bucket, no trailing slash
+S3_REGION=us-east-1                       # any value works; us-east-1 is the safest
+S3_BUCKET=myapp                           # create it first on the Relay Box web page
+S3_ACCESS_KEY_ID=...                      # S3_ACCESS_KEY from Relay Box's .env
+S3_SECRET_ACCESS_KEY=...                  # S3_SECRET_KEY from Relay Box's .env
+S3_FORCE_PATH_STYLE=1                     # required
+```
+
+**Links for browsers (presigned URLs).** Every request to Relay Box needs a signature; there are no
+public links. To let a browser show, download or upload a file, your app's *server* creates a presigned
+link with its S3 library. The library signs the link locally with the secret key: no request to Relay
+Box and no signature code of your own. A link works until it expires (at most 7 days). Never put the
+secret key in browser code.
+
+```js
+// Node.js: npm i @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
+import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+
+const s3 = new S3Client({
+  endpoint: process.env.S3_ENDPOINT, region: process.env.S3_REGION, forcePathStyle: true,
+  credentials: { accessKeyId: process.env.S3_ACCESS_KEY_ID, secretAccessKey: process.env.S3_SECRET_ACCESS_KEY },
+});
+
+// Show or download a file: use the link in <img src>, <video src>, <a href>, or fetch().
+const viewUrl = await getSignedUrl(s3, new GetObjectCommand({ Bucket: "myapp", Key: "photo.jpg" }), { expiresIn: 3600 });
+
+// Force a download with a file name.
+const downloadUrl = await getSignedUrl(s3, new GetObjectCommand({
+  Bucket: "myapp", Key: "photo.jpg", ResponseContentDisposition: 'attachment; filename="photo.jpg"',
+}), { expiresIn: 3600 });
+
+// Let the browser upload directly: it sends PUT to this link with the same Content-Type.
+const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: "myapp", Key: "photo.jpg", ContentType: "image/jpeg" }), { expiresIn: 600 });
+// In the browser: await fetch(uploadUrl, { method: "PUT", body: file, headers: { "Content-Type": "image/jpeg" } });
+```
+
+```python
+# Python (boto3)
+url = s3.generate_presigned_url("get_object", Params={"Bucket": "myapp", "Key": "photo.jpg"}, ExpiresIn=3600)
+```
+
+**Browser uploads and `fetch()` need CORS.** List your app's websites in Relay Box's `.env`, then
+restart Relay Box:
+
+```env
+CORS_ORIGINS=https://myapp.com,https://www.myapp.com
+```
+
+Use exact addresses (scheme and host, plus the port if it isn't the default; no path). `*` allows any
+website, which is still safe in the sense that every request needs a valid signature. `<img>`,
+`<video>` and plain links work without CORS. CORS covers the S3 side only: the Relay Box web page is
+never opened to other websites.
+
+## Windows drive letter
+
+Your buckets appear as folders on a drive (for example `R:`, labelled "Relay Box"). Explorer shows 1 PB
+of space, because Relay Box has no fixed limit. The Windows installer adds it; for a Relay Box running
+elsewhere, run `install-drive.ps1` (see [On a Windows PC](#on-a-windows-pc)). It installs two free
+tools: [WinFsp](https://winfsp.dev), the driver that lets programs add drives (Windows asks once to
+allow it), and [rclone](https://rclone.org), which talks to Relay Box over S3.
+
+- Files open and save like on any drive. Recently used files are cached in
+  `%LOCALAPPDATA%\RelayBox\drive\cache` (up to 10 GB) so videos play smoothly.
+- A new top-level folder becomes a new bucket, so its name must follow bucket rules: lowercase letters,
+  numbers, dots and hyphens, 3 to 63 characters.
+- The secret key is stored encrypted for your Windows account (`drive\secret.dat`), not in plain text.
+- The drive comes back each time you sign in to Windows. Run `install-drive.ps1` again to change the
+  address, keys or drive letter.
+
+---
+
+# Run
+
+## Backups and restoring
+
+Your files are in Telegram, but **the file index (`data/relaybox.db`) is the only map to them**, and
+**`ENCRYPTION_KEY` (in `.env`) is the only way to read them**. Lose either and your files are gone.
+
+- **Keep a copy of `.env`** in your password manager or somewhere other than the server. It is not in
+  any backup, by design.
+- **Daily backup to Telegram (automatic).** Every Relay Box, however it was installed, sends a copy of
+  the file index to a second private channel it creates, `[BACKUP] <channel name>`, once a day. The
+  channel keeps the newest 14, so a backup survives even if the server is lost.
+  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz`, captioned with the date and how
+    many files it lists.
+  - It is the file index only. Your Telegram sign-in (`session.txt`) and `.env` are never sent.
+  - It is not encrypted, so Telegram could read your file and folder names. Your files stay safe: the
+    index cannot unlock them without `ENCRYPTION_KEY`.
+  - It runs at the time you chose when installing, in that machine's time zone. If the machine was off,
+    it runs about a minute after Relay Box starts again. The log shows each one
+    (`Backup sent to [BACKUP] …`); a failed one is logged and tried again the next day.
+  - Change it in `.env`, then restart Relay Box:
+
+    | Setting | Default | Meaning |
+    |---|---|---|
+    | `TG_BACKUP` | `on` | `off` turns it off |
+    | `TG_BACKUP_TIME` | `03:00` | When it runs (24-hour clock, this machine's time) |
+    | `TG_BACKUP_KEEP` | `14` | How many backups stay in the channel |
+    | `TZ` | (the machine's) | Docker only: the container runs on UTC, so set your time zone, e.g. `TZ=Asia/Manila` |
+
+- **Local backup on the server.** `node scripts/backup.js` (`npm run backup`) makes a safe copy in
+  `data/backups` while Relay Box keeps running, and keeps the newest 14 (set `KEEP` in `.env` to change
+  that).
+  - **One-line installer:** already set up (a systemd timer at 03:00). Check it with
+    `systemctl list-timers relaybox-backup.timer`.
+  - **By hand:** add a line with `crontab -e`:
+    ```
+    0 3 * * * cd /opt/relaybox && docker compose exec -T relaybox node scripts/backup.js >> /var/log/relaybox-backup.log 2>&1   # A
+    0 3 * * * cd /opt/relaybox && sudo -u relaybox node scripts/backup.js >> /var/log/relaybox-backup.log 2>&1                  # B
+    ```
+- **Copy the backups off the server** every week or so (a backup that only lives on the server goes down
+  with it). From your computer:
+  ```sh
+  rsync -av root@YOUR_SERVER_IP:/opt/relaybox/data/backups/ ~/RelayBoxBackups/
+  scp root@YOUR_SERVER_IP:/opt/relaybox/.env ~/RelayBoxBackups/relaybox.env
+  ```
+
+**Restoring:**
+
+1. Stop Relay Box: `systemctl stop relaybox` (or `docker compose stop relaybox`).
+2. Get a backup:
+   - **From Telegram:** open the `[BACKUP] <channel name>` channel, download the newest file, and copy it
+     to the server: `scp relaybox-<time>.db.gz root@YOUR_SERVER_IP:/opt/relaybox/data/`. Then unzip it on
+     the server: `gunzip /opt/relaybox/data/relaybox-<time>.db.gz`.
+   - **From the server:** the files in `/opt/relaybox/data/backups`.
+3. Replace the index with it:
    ```sh
    cd /opt/relaybox
-   cp data/backups/relaybox-<time>.db data/relaybox.db
+   cp data/relaybox-<time>.db data/relaybox.db      # or: cp data/backups/relaybox-<time>.db data/relaybox.db
    rm -f data/relaybox.db-wal data/relaybox.db-shm
-   chown 1000:1000 data/relaybox.db              # A
-   chown relaybox:relaybox data/relaybox.db      # B
+   chown relaybox:relaybox data/relaybox.db      # Docker: chown 1000:1000 data/relaybox.db
    ```
-3. Start it again: `docker compose start relaybox` (A) or `systemctl start relaybox` (B).
+4. Start it again: `systemctl start relaybox` (or `docker compose start relaybox`).
+
+Moving to a new server, or the old one is gone? Install Relay Box there with your saved `.env` copied to
+`/opt/relaybox/.env` first (see [On a Linux server](#on-a-linux-server-with-one-command)), sign in to
+Telegram when asked, stop it, and restore the index as above.
 
 Files uploaded after that backup was made are not in the restored index.
 
-## 8. Updating Relay Box
+## Updating
 
-Your `.env` and `data/` are kept either way.
+Your settings, data and Telegram sign-in are always kept.
 
-**A. Docker:**
+| Installed with | Update with |
+|---|---|
+| The Linux one-line installer | `sudo relaybox-update` |
+| The Windows installer | `irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/update.ps1 \| iex` |
+| Docker | `cd /opt/relaybox && git pull && docker compose up -d --build && docker image prune -f` (add `--profile public` if you use your own domain) |
+| By hand, without Docker | see below |
 
-```sh
-cd /opt/relaybox
-git pull
-docker compose up -d --build                  # add --profile public if you use 5B
-docker image prune -f                         # removes the old image and frees disk space
-```
+`relaybox-update` and `update.ps1` check for a newer release first and say so when you are up to date;
+nothing else is asked. `sudo RELAYBOX_FORCE=yes relaybox-update` (or `$env:RELAYBOX_FORCE = '1'` on
+Windows) reinstalls the latest release anyway.
 
-**B. Without Docker:** if you used the one-line installer, run `sudo relaybox-update`. It checks for a
-newer release, installs it and restarts Relay Box. By hand:
+By hand, without Docker:
 
 ```sh
 cd /opt/relaybox
@@ -337,32 +618,119 @@ curl -fsSL https://github.com/mikesaraus/relaybox/releases/latest/download/relay
 systemctl restart relaybox
 ```
 
+## Changing settings
+
+Run the install command again (on Windows, the Windows install command):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/install.sh | sudo bash
+```
+
+It sees that Relay Box is already set up and asks the same questions, each showing the current value:
+
+```
+    Relay Box is already set up. Each question shows the current value: Enter keeps it.
+    Your encryption key and S3 keys are never changed.
+    api_id [12345]:
+    api_hash (hidden as you type; Enter keeps the current one):
+    Channel name [Relay Box Storage]:
+    Backup time [03:00]: 21:30
+    Web page password (hidden as you type; Enter keeps the current one):
+    Changed: backup time. Saved in /opt/relaybox/.env
+```
+
+- Press Enter to keep a value. Only what you change is written to `.env`; everything else in it stays
+  exactly as it was, including your own lines.
+- It never changes the encryption key, the S3 keys or the port, so your files and your apps keep working.
+- It also installs the latest release and restarts Relay Box, so the changes take effect.
+- The channel name is used for channels Relay Box creates from now on. It does not rename existing
+  channels: rename those in the Telegram app.
+- Without a terminal, only the `RELAYBOX_` variables you pass are changed, for example
+  `curl ... | sudo RELAYBOX_TG_BACKUP_TIME=21:30 bash`.
+
+You can also edit `.env` yourself (`sudo nano /opt/relaybox/.env`, then
+`sudo systemctl restart relaybox`). `.env.example` explains every setting. **Never delete or replace
+`.env`:** a new one comes with a new encryption key, and your stored files could no longer be read.
+
 ## Everyday commands
 
-| What | A. Docker (in `/opt/relaybox`) | B. Without Docker |
+| What | Linux server | Docker (in `/opt/relaybox`) |
 |---|---|---|
-| Status | `docker compose ps` | `systemctl status relaybox` |
-| Live logs | `docker compose logs -f relaybox` | `journalctl -u relaybox -f` |
-| Restart (e.g. after editing `.env`) | `docker compose up -d` | `systemctl restart relaybox` |
-| Stop | `docker compose down` | `systemctl stop relaybox` |
-| Disk use | `df -h /` and `du -sh data` | same |
+| Status | `systemctl status relaybox` | `docker compose ps` |
+| Live logs | `journalctl -u relaybox -f` | `docker compose logs -f relaybox` |
+| Restart (after editing `.env`) | `sudo systemctl restart relaybox` | `docker compose up -d` |
+| Stop | `sudo systemctl stop relaybox` | `docker compose down` |
+| Show the S3 secret key | `sudo grep S3_SECRET_KEY /opt/relaybox/.env` | `grep S3_SECRET_KEY .env` |
+| Disk use | `df -h /` and `du -sh /opt/relaybox/data` | same |
+
+On Windows, the logs are in `%LOCALAPPDATA%\RelayBox\logs`.
+
+## Removing it
+
+Your settings and data are kept unless you type `DELETE` when asked. Your files in Telegram are never
+touched.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/uninstall.sh | sudo bash
+```
+
+```powershell
+irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/uninstall.ps1 | iex
+```
+
+The Linux uninstaller also removes the Caddy site it added. Node.js, Caddy and Tailscale stay installed;
+if you used Tailscale, `tailscale serve reset` stops sharing the old port.
 
 ## Troubleshooting
 
-**Relay Box keeps restarting** (`docker compose ps` shows "unhealthy", or `systemctl status relaybox`
-shows "activating (auto-restart)"). Read the logs (see "Everyday commands"). The most common causes:
+**Relay Box keeps restarting, or won't start.** Read the logs (see [Everyday commands](#everyday-commands)).
+The most common causes:
 
-- *"Not signed in to Telegram"*: do step 3 (copy `data/`, or run the sign-in command).
-- *"The saved Telegram session is no longer valid"*: you signed this session out in Telegram (Settings →
-  Devices). Run the sign-in command from step 3 again, then restart Relay Box.
-- *"EACCES: permission denied"* for the data folder: run the `chown` command from step 3 again.
+- *"Not signed in to Telegram"*: sign in, then start it:
+  ```sh
+  cd /opt/relaybox && sudo runuser -u relaybox -- node scripts/login.js && sudo systemctl start relaybox
+  ```
+  (Docker: `docker compose run --rm relaybox node scripts/login.js`, then `docker compose up -d`.)
+- *"The saved Telegram session is no longer valid"*: this session was signed out in Telegram
+  (Settings → Devices). Sign in again as above.
+- *"EACCES: permission denied"* for the data folder: `chown -R relaybox:relaybox /opt/relaybox/data`
+  (Docker: `chown -R 1000:1000`).
 - A setting missing from `.env`: the log names it.
 
 **Caddy can't get a certificate.** The domain's A record must point at this server, and ports 80 and 443
-must be open (`ufw status`). Check Caddy's log (step 5B).
+must be open, both in `ufw status` and in your provider's firewall panel. Check `journalctl -u caddy -f`.
 
 **An S3 app says the signature doesn't match.** The endpoint must be exactly the address you open in the
 browser, including `https://`, and path-style addressing must be on.
 
+**Uploads are slow or pause.** Telegram rate-limits busy accounts; Relay Box waits and retries by itself.
+Use large parts with S3 tools (see [S3 tools](#s3-tools)).
+
 **The server is running out of disk.** Each upload is held on disk until Telegram has it, so very large
-parallel uploads need room. With Docker, old images also add up: `docker image prune -f`.
+parallel uploads need room. With Docker, old images add up too: `docker image prune -f`.
+
+## How it works
+
+- Everything is encrypted with AES-256-GCM on your machine before it is sent to Telegram, each piece
+  with its own key.
+- Buckets and folders exist only in the local database (`data/relaybox.db`); Telegram has no folders.
+  Renaming, moving and copying are instant because no data is sent again.
+- Each file is split into pieces of up to about 1.9 GB (`CHUNK_SIZE`), the largest a regular Telegram
+  account can upload, and each piece is one message in the channel. The message caption records the
+  bucket, key and piece number the data was *uploaded* under. That is a last-resort clue, not a backup:
+  renames happen only in the database, and Relay Box has no tool to rebuild the database from the
+  channel.
+- Downloads stream straight from Telegram and support byte ranges, so videos can be seeked without
+  downloading the whole file.
+
+## Things to know
+
+- **Telegram may object.** Using Telegram as bulk storage is outside its intended use. Accounts can be
+  rate-limited (Relay Box waits and retries) or restricted. Don't keep the only copy of anything
+  important here.
+- **Disk space:** while an upload is in progress, up to two pieces (about 3.8 GB) are buffered in
+  `data/tmp`.
+- **Security:** Relay Box listens on `127.0.0.1` by default. To reach it from other devices, put it behind
+  HTTPS (Tailscale or Caddy, as above) instead of exposing plain HTTP. Signatures on individual
+  `aws-chunked` body chunks are not checked; the request signature is.
+- **Settings:** `.env.example` lists every setting with an explanation.

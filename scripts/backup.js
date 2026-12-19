@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { snapshotDatabase } from '../src/db.js';
 
 const NAME = /^relaybox-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z\.db$/;
 
@@ -15,15 +15,7 @@ export function backupDatabase(dataDir, { keep = 14, now = new Date() } = {}) {
   mkdirSync(dir, { recursive: true });
   const stamp = now.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/:/g, '-');
   const target = join(dir, `relaybox-${stamp}.db`);
-  rmSync(target, { force: true });
-  const db = new DatabaseSync(source);
-  try {
-    db.exec('PRAGMA busy_timeout = 10000');
-    // A consistent snapshot even while the server is writing (unlike copying the file).
-    db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
-  } finally {
-    db.close();
-  }
+  snapshotDatabase(source, target);
   const old = readdirSync(dir).filter((f) => NAME.test(f)).sort().slice(0, -keep);
   for (const f of old) rmSync(join(dir, f));
   return target;

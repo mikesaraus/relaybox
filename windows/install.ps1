@@ -7,7 +7,8 @@
 #   powershell -ExecutionPolicy Bypass -File windows\install.ps1
 #
 # Needs Node.js 26 or newer. To update Relay Box later, run windows\update.ps1 (it runs this installer
-# when a newer release is out), or run this again: your files, settings and Telegram sign-in are kept.
+# when a newer release is out). Run this again to change the settings: each question shows the current
+# value and Enter keeps it; the encryption key, S3 keys, files and Telegram sign-in are kept.
 # Everything lives in %LOCALAPPDATA%\RelayBox.
 
 # Where the installer gets Relay Box: the latest release (packages included), or the latest code when no
@@ -180,30 +181,104 @@ $RelayBoxFallback = 'https://github.com/mikesaraus/relaybox/archive/refs/heads/m
     [Net.NetworkCredential]::new('', $secure).Password
   }
 
-  # Asks for the Telegram keys and a password, makes up the rest, and writes the .env file.
+  # The settings questions. $cur holds the current .env values (empty for a new install): each question
+  # shows the current value and Enter keeps it. An empty api_hash or password means "keep the current one".
+  function Read-Settings([hashtable]$cur) {
+    $isNew = -not $cur.Count
+    if ($isNew) {
+      Write-Note 'Relay Box needs your Telegram API keys. Get them once at https://my.telegram.org'
+      Write-Note '(sign in, then "API development tools"). They stay on this PC.'
+    } else {
+      Write-Note 'Relay Box is already set up. Each question shows the current value: Enter keeps it.'
+      Write-Note 'Your encryption key and S3 keys are never changed.'
+    }
+    $s = @{}
+    $curId = "$($cur['TG_API_ID'])"
+    $shownId = if ($curId) { " [$curId]" } else { '' }
+    $s.apiId = ''
+    while ($s.apiId -notmatch '^\d+$') {
+      $s.apiId = (Read-Host "    api_id$shownId").Trim()
+      if (-not $s.apiId) { $s.apiId = $curId }
+      if ($s.apiId -notmatch '^\d+$') { Write-Warn 'The api_id is a number. Try again.' }
+    }
+    $hint = if ($cur['TG_API_HASH']) { 'hidden as you type; Enter keeps the current one' } else { 'hidden as you type' }
+    while ($true) {
+      $s.apiHash = "$(Read-Secret "    api_hash ($hint)")".Trim()
+      if (-not $s.apiHash -and $cur['TG_API_HASH']) { break }
+      if ($s.apiHash -match '^[0-9a-fA-F]{32}$') { break }
+      Write-Warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.'
+    }
+    Write-Host ''
+    if ($isNew) {
+      Write-Note 'Relay Box keeps your files in a private Telegram channel it creates. What should it be called?'
+      Write-Note '(Used only when the channel is created. You can rename it in Telegram later.)'
+    } else {
+      Write-Note 'Name for the Telegram channels Relay Box creates. It does not rename channels that already exist:'
+      Write-Note 'rename those in the Telegram app.'
+    }
+    $defaultTitle = if ($cur['TG_CHANNEL_TITLE']) { $cur['TG_CHANNEL_TITLE'] } else { 'Relay Box Storage' }
+    $s.title = ''
+    while (-not $s.title) {
+      $s.title = (Read-Host "    Channel name [$defaultTitle]").Trim()
+      if (-not $s.title) { $s.title = $defaultTitle }
+      if ($s.title.Length -gt 128) { Write-Warn 'Telegram allows up to 128 characters. Try a shorter name.'; $s.title = '' }
+    }
+    Write-Host ''
+    Write-Note "Each day Relay Box sends a backup of its file index to a second Telegram channel, `"[BACKUP] $($s.title)`"."
+    Write-Note "When should it run? This PC's clock says $(Get-Date -Format 'HH:mm') now. Use the 24-hour clock."
+    Write-Note 'If the PC is off or asleep then, the backup runs soon after it is back on.'
+    $defaultTime = if ($cur['TG_BACKUP_TIME']) { $cur['TG_BACKUP_TIME'] } else { '03:00' }
+    $s.backupTime = ''
+    while (-not $s.backupTime) {
+      $s.backupTime = (Read-Host "    Backup time [$defaultTime]").Trim()
+      if (-not $s.backupTime) { $s.backupTime = $defaultTime }
+      if ($s.backupTime -notmatch '^([01]?[0-9]|2[0-3]):[0-5][0-9]$') { Write-Warn 'Use a time like 03:00 or 21:30.'; $s.backupTime = '' }
+    }
+    if ($s.backupTime.Length -eq 4) { $s.backupTime = "0$($s.backupTime)" }
+    Write-Host ''
+    if ($isNew) {
+      Write-Note 'Choose a password for the Relay Box web page.'
+      $s.password = Read-Secret '    Password (leave empty to have one made up for you)'
+    } else {
+      $s.password = Read-Secret '    Web page password (hidden as you type; Enter keeps the current one)'
+    }
+    $s
+  }
+
+  # Puts KEY=value in the .env file in place of KEY's line (or adds it); every other line is kept as is.
+  function Set-EnvValue([string]$path, [string]$key, [string]$value) {
+    $line = "$key=$(Format-EnvValue $value)"
+    $found = $false
+    $out = foreach ($l in [IO.File]::ReadAllLines($path)) {
+      if ($l -match "^\s*$([regex]::Escape($key))\s*=") {
+        if (-not $found) { $found = $true; $line }
+      } else { $l }
+    }
+    if (-not $found) { $out = @($out) + $line }
+    [IO.File]::WriteAllText($path, (@($out) -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+  }
+
+  # Asks the settings questions for an existing install and writes only what changed.
+  function Edit-EnvFile([string]$path) {
+    $cur = Read-EnvFile $path
+    $s = Read-Settings $cur
+    $changes = [ordered]@{}
+    if ($s.apiId -ne "$($cur['TG_API_ID'])") { $changes['TG_API_ID'] = @('api_id', $s.apiId) }
+    if ($s.apiHash -and $s.apiHash -ne "$($cur['TG_API_HASH'])") { $changes['TG_API_HASH'] = @('api_hash', $s.apiHash) }
+    $curTitle = if ($cur['TG_CHANNEL_TITLE']) { $cur['TG_CHANNEL_TITLE'] } else { 'Relay Box Storage' }
+    if ($s.title -cne $curTitle) { $changes['TG_CHANNEL_TITLE'] = @('channel name', $s.title) }
+    $curTime = if ($cur['TG_BACKUP_TIME']) { $cur['TG_BACKUP_TIME'] } else { '03:00' }
+    if ($s.backupTime -ne $curTime) { $changes['TG_BACKUP_TIME'] = @('backup time', $s.backupTime) }
+    if ($s.password -and $s.password -cne "$($cur['WEB_PASSWORD'])") { $changes['WEB_PASSWORD'] = @('web password', $s.password) }
+    if (-not $changes.Count) { Write-Note "No changes. Keeping your settings in $path"; return }
+    foreach ($k in $changes.Keys) { Set-EnvValue $path $k $changes[$k][1] }
+    Write-Note "Changed: $(($changes.Values | ForEach-Object { $_[0] }) -join ', '). Saved in $path"
+  }
+
+  # Asks the settings questions for a new install, makes up the rest, and writes the .env file.
   function New-EnvFile([string]$path) {
-    Write-Note 'Relay Box needs your Telegram API keys. Get them once at https://my.telegram.org'
-    Write-Note '(sign in, then "API development tools"). They stay on this PC.'
-    $apiId = ''
-    while ($apiId -notmatch '^\d+$') { $apiId = (Read-Host '    api_id').Trim() }
-    $apiHash = ''
-    while ($apiHash -notmatch '^[0-9a-fA-F]{32}$') {
-      $apiHash = (Read-Secret '    api_hash (hidden as you type)').Trim()
-      if ($apiHash -notmatch '^[0-9a-fA-F]{32}$') { Write-Warn 'The api_hash is 32 letters and numbers (0-9, a-f). Try again.' }
-    }
-    Write-Host ''
-    Write-Note 'Relay Box keeps your files in a private Telegram channel it creates. What should it be called?'
-    Write-Note '(Used only when the channel is created. You can rename it in Telegram later.)'
-    $defaultTitle = 'Relay Box Storage'
-    $title = ''
-    while (-not $title) {
-      $title = (Read-Host "    Channel name [$defaultTitle]").Trim()
-      if (-not $title) { $title = $defaultTitle }
-      if ($title.Length -gt 128) { Write-Warn 'Telegram allows up to 128 characters. Try a shorter name.'; $title = '' }
-    }
-    Write-Host ''
-    Write-Note 'Choose a password for the Relay Box web page.'
-    $password = Read-Secret '    Password (leave empty to have one made up for you)'
+    $s = Read-Settings @{}
+    $password = $s.password
     $made = $false
     if (-not $password) { $password = New-RandomText 20 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; $made = $true }
     $port = 8080
@@ -211,9 +286,10 @@ $RelayBoxFallback = 'https://github.com/mikesaraus/relaybox/archive/refs/heads/m
     $lines = @(
       '# Relay Box settings.',
       '# KEEP A COPY OF THIS FILE SOMEWHERE SAFE. Without ENCRYPTION_KEY your files in Telegram cannot be read.',
-      "TG_API_ID=$apiId",
-      "TG_API_HASH=$apiHash",
-      "TG_CHANNEL_TITLE=$(Format-EnvValue $title)",
+      "TG_API_ID=$($s.apiId)",
+      "TG_API_HASH=$($s.apiHash)",
+      "TG_CHANNEL_TITLE=$(Format-EnvValue $s.title)",
+      "TG_BACKUP_TIME=$($s.backupTime)",
       "S3_ACCESS_KEY=$(New-RandomText 20 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')",
       "S3_SECRET_KEY=$(New-RandomText 40 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')",
       "ENCRYPTION_KEY=$(New-HexKey)",
@@ -310,7 +386,9 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
 
     Write-Step 'Settings'
     $madePassword = $null
-    if (Test-Path $EnvFile) { Write-Note "Keeping your settings in $EnvFile" } else { $madePassword = New-EnvFile $EnvFile }
+    if (-not (Test-Path $EnvFile)) { $madePassword = New-EnvFile $EnvFile }
+    elseif ($Updating) { Write-Note "Keeping your settings in $EnvFile" }
+    else { Edit-EnvFile $EnvFile }
     $cfg = Read-EnvFile $EnvFile
     $port = if ($cfg['PORT']) { [int]$cfg['PORT'] } else { 8080 }
 
@@ -360,6 +438,11 @@ Start-Process $node -ArgumentList ('"' + (Join-Path $root 'app\src\main.js') + '
     if ($madePassword) { Write-Note "Password:   $madePassword   (write it down; it is also in $EnvFile)" }
     if ($drive) { Write-Note "Drive:      $drive`: in Explorer (Relay Box)" } elseif (-not $Updating -or (Test-Path $driveSettings)) { Write-Warn 'The drive was not added. Run windows\install-drive.ps1 from the app folder to try again.' }
     Write-Note "S3 keys:    in $EnvFile (for other apps that use S3)"
+    if ("$($cfg['TG_BACKUP'])".Trim().ToLower() -notin @('off', 'no', 'false', '0')) {
+      $bt = if ($cfg['TG_BACKUP_TIME']) { $cfg['TG_BACKUP_TIME'] } else { '03:00' }
+      $ch = if ($cfg['TG_CHANNEL_TITLE']) { $cfg['TG_CHANNEL_TITLE'] } else { 'Relay Box Storage' }
+      Write-Note "Backups:    daily at $bt to the Telegram channel `"[BACKUP] $ch`""
+    }
     Write-Host ''
     Write-Warn "Back up $EnvFile and the data folder next to it. Without them your files in Telegram cannot be read."
     Write-Note 'To update:  irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/update.ps1 | iex'

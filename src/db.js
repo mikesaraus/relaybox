@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 const SCHEMA = `
@@ -54,6 +55,19 @@ CREATE TABLE IF NOT EXISTS upload_part_chunks (
 );
 CREATE INDEX IF NOT EXISTS upload_part_chunks_chunk ON upload_part_chunks(chunk_id);
 `;
+
+/** Write a consistent copy of the database at source to target, even while the server is writing to it. */
+export function snapshotDatabase(source, target) {
+  rmSync(target, { force: true });
+  const db = new DatabaseSync(source);
+  try {
+    db.exec('PRAGMA busy_timeout = 10000');
+    db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`); // unlike copying the file, never half-written
+  } finally {
+    db.close();
+  }
+  return target;
+}
 
 const OBJECT_COLS = 'id, bucket, key, size, etag, content_type, meta_json, created_at, updated_at';
 
