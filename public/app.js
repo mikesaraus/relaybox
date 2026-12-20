@@ -164,11 +164,13 @@ function promptDialog({ title, help = '', label, value = '', ok, validate, selec
 $('#prompt-cancel').addEventListener('click', () => $('#prompt-dialog').close('cancel'));
 
 // Resolves true for `ok`, 'alt' for the optional middle choice, false for Cancel or Escape.
-function confirmDialog({ title, text, ok, alt = null }) {
+// calm: the ok button is the normal accent one, for choices that lose nothing (red is for the risky ones).
+function confirmDialog({ title, text, ok, alt = null, calm = false }) {
   const dlg = $('#confirm-dialog');
   $('#confirm-title').textContent = title;
   $('#confirm-text').textContent = text;
   $('#confirm-ok').textContent = ok;
+  $('#confirm-ok').className = `btn ${calm ? 'btn-primary' : 'btn-danger'}`;
   $('#confirm-alt').hidden = !alt;
   $('#confirm-alt').textContent = alt || '';
   return new Promise((resolve) => {
@@ -291,6 +293,7 @@ $('#encrypt-switch').addEventListener('change', async (e) => {
       text: 'New uploads and the daily backup are encrypted again, so only Relay Box can read them. '
         + 'Files uploaded while encryption was off stay readable in Telegram: delete them if that matters.',
       ok: 'Encrypt new files',
+      calm: true,
     }
     : {
       title: 'Stop encrypting new files?',
