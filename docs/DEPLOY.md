@@ -17,6 +17,7 @@ version.
 - [Windows drive letter](#windows-drive-letter)
 
 **Run**
+- [Encrypted or not](#encrypted-or-not)
 - [Backups and restoring](#backups-and-restoring)
 - [Updating](#updating)
 - [Changing settings](#changing-settings)
@@ -83,6 +84,9 @@ refused) and asks, in order:
    - the **channel name**: press Enter to keep `Relay Box Storage`, or type your own;
    - the **backup time** for the daily backup to Telegram: press Enter to keep `03:00`. It shows the
      server's current time and time zone (often UTC on a VPS), so you can pick a quiet hour;
+   - whether to **encrypt files**: press Enter to keep `on` (only Relay Box can read them), or answer
+     `off` to send them to Telegram as they are, so the Telegram app can open them (see
+     [Encrypted or not](#encrypted-or-not); you can change it later on the web page);
    - a **web password** of at least 12 characters: leave it empty and a long one is made up for you.
 
    It makes up the S3 keys and the encryption key itself, and saves everything in
@@ -107,7 +111,8 @@ refused) and asks, in order:
    - **Not now:** run the install command again later to choose.
 
 At the end it prints your **web address**, the **password** (if it made one up; on an unattended install
-it says where to find it instead), the **S3 endpoint** and the **access key**. Show the secret key with `sudo grep S3_SECRET_KEY /opt/relaybox/.env`.
+it says where to find it instead), the **S3 endpoint**, the **access key**, whether files are encrypted
+and when backups run. Show the secret key with `sudo grep S3_SECRET_KEY /opt/relaybox/.env`.
 
 It also sets up:
 
@@ -143,6 +148,7 @@ curl -fsSL https://raw.githubusercontent.com/mikesaraus/relaybox/main/deploy/ins
 | `RELAYBOX_TG_API_ID`, `RELAYBOX_TG_API_HASH` | Telegram API keys (new installs) |
 | `RELAYBOX_TG_CHANNEL_TITLE` | Name of the storage channel (default `Relay Box Storage`) |
 | `RELAYBOX_TG_BACKUP_TIME` | Time of the daily backup to Telegram, 24-hour clock (default `03:00`) |
+| `RELAYBOX_ENCRYPT_FILES` | `on` (default) or `off`: encrypt files before they go to Telegram (see [Encrypted or not](#encrypted-or-not)) |
 | `RELAYBOX_WEB_PASSWORD_FILE` | A file holding the web password, at least 12 characters (default: made up) |
 | `RELAYBOX_WEB_PASSWORD` | The same, given directly; it shows up in the process list and shell history, so prefer the file |
 | `RELAYBOX_HTTPS` | `tailscale`, `caddy` or `none` |
@@ -167,7 +173,8 @@ irm https://raw.githubusercontent.com/mikesaraus/relaybox/main/windows/install.p
 
 It asks for your `api_id` and `api_hash`, the channel name (Enter keeps `Relay Box Storage`), the time
 of the daily backup to Telegram (Enter keeps `03:00`; if the PC is off then, it runs soon after it is back
-on) and a web password (empty: one is made up), and makes up the S3 keys and encryption key. Everything lives in
+on), whether to encrypt files (Enter keeps `on`; see [Encrypted or not](#encrypted-or-not)) and a web
+password (empty: one is made up), and makes up the S3 keys and encryption key. Everything lives in
 `%LOCALAPPDATA%\RelayBox`; back up the `.env` file and `data` folder there. The web page is
 <http://127.0.0.1:8080>.
 
@@ -387,16 +394,30 @@ See [Backups and restoring](#backups-and-restoring) for the cron line.
 Open your Relay Box address and sign in with `WEB_PASSWORD`. Buckets are the top-level folders. You can:
 
 - create buckets and folders, and rename a folder by clicking its name in the title;
-- upload by button or by dragging files in; download, preview images and play videos in the browser;
+- upload files or a whole folder (the folder button next to **Upload**, or drag them in); download,
+  preview images and play videos in the browser;
 - select several items to move (also between buckets, or by dragging onto a folder) or delete them;
 - search the current folder and everything inside it;
-- see folder sizes, and switch between light, dark and system theme;
-- find your S3 settings under **Settings** → **Connect S3 tools** (bottom of the sidebar).
+- see folder sizes, and switch between light, dark and system theme (bottom of the sidebar);
+- see which files are stored without encryption: they carry a **Not encrypted** tag.
+
+**Settings**, at the bottom of the sidebar, shows **Encrypted** or **Not encrypted** next to it and opens
+a popup with:
+
+| Section | What it does |
+|---|---|
+| **Encryption** | The **Encrypt new files** switch (see [Encrypted or not](#encrypted-or-not)). Turning it off asks for your password again. |
+| **Backup** | When the last daily backup to Telegram ran (or why it failed), and **Back up now** (see [Backups](#backups-and-restoring)). |
+| **Connect S3 tools** | The endpoint, a region picker and the access key for your S3 tools, each with a copy button (see [S3 tools](#s3-tools)). |
+| **Shared links** | **Cancel all** stops every presigned link made until now (see [Your own apps](#your-own-apps)). |
+
+**Sign out** asks whether to sign out of this browser only or **Everywhere**. The Relay Box version is
+shown in the bottom right corner and links to what is new in it.
 
 ## S3 tools
 
 Relay Box *is* the S3 server: nothing goes to Amazon. Any tool or app that speaks S3 can use it, and
-the files end up encrypted in your Telegram channel. Give it these settings:
+the files end up in your Telegram channel, encrypted unless you switched encryption off. Give it these settings:
 
 | Setting | Value |
 |---|---|
@@ -589,12 +610,12 @@ files are gone.
 - **Daily backup to Telegram (automatic).** Every Relay Box, however it was installed, sends a copy of
   the file index to a second private channel it creates, `[BACKUP] <channel name>`, once a day. The
   channel keeps the newest 14, so a backup survives even if the server is lost.
-  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz.enc` (`.db.gz` with
-    `ENCRYPT_FILES=off`), captioned with the date and how many files it lists.
+  - Each backup is a file like `relaybox-2026-12-20T03-00-00Z.db.gz.enc` (`.db.gz` while file
+    encryption is off), captioned with the date and how many files it lists.
   - It is the file index only. Your Telegram sign-in (`session.txt`) and `.env` are never sent.
   - It is encrypted with your `ENCRYPTION_KEY`, so Telegram cannot read your file and folder names.
-    Restoring it needs that key too (one more reason to keep a copy of `.env`). With `ENCRYPT_FILES=off`
-    it is only gzipped; backups made by versions before 0.1.3 are not encrypted either (also `.db.gz`).
+    Restoring it needs that key too (one more reason to keep a copy of `.env`). While file encryption is
+    off (the switch on the web page, or `ENCRYPT_FILES=off`) it is only gzipped; backups made by versions before 0.1.3 are not encrypted either (also `.db.gz`).
     Delete those from the channel if that matters.
   - It runs at the time you chose when installing, in that machine's time zone. If the machine was off,
     it runs about a minute after Relay Box starts again. The log shows each one
@@ -789,9 +810,9 @@ parallel uploads need room. With Docker, old images add up too: `docker image pr
 
 - Everything is encrypted with AES-256-GCM on your machine before it is sent to Telegram, each piece
   with its own key. That includes the file names in message captions and the daily backups of the file
-  index; Telegram sees only encrypted pieces, their sizes and when they were sent. With
-  `ENCRYPT_FILES=off` (see [Encrypted or not](#encrypted-or-not)) new files and backups are sent as they
-  are; each piece records which way it was stored.
+  index; Telegram sees only encrypted pieces, their sizes and when they were sent. With encryption
+  switched off (see [Encrypted or not](#encrypted-or-not)) new files and backups are sent as they are;
+  each piece records which way it was stored.
 - Buckets and folders exist only in the local database (`data/relaybox.db`); Telegram has no folders.
   Renaming, moving and copying are instant because no data is sent again.
 - Each file is split into pieces of up to about 1.9 GB (`CHUNK_SIZE`), the largest a regular Telegram
