@@ -391,7 +391,7 @@ Open your Relay Box address and sign in with `WEB_PASSWORD`. Buckets are the top
 - select several items to move (also between buckets, or by dragging onto a folder) or delete them;
 - search the current folder and everything inside it;
 - see folder sizes, and switch between light, dark and system theme;
-- find your S3 settings under **Connect S3 tools**.
+- find your S3 settings under **Settings** → **Connect S3 tools** (bottom of the sidebar).
 
 ## S3 tools
 
@@ -479,7 +479,7 @@ link with its S3 library. The library signs the link locally with the secret key
 Box and no signature code of your own. A link works until it expires (at most 7 days). Never put the
 secret key in browser code.
 
-To take back links you have handed out, use **Cancel all shared links** in the web page's S3 panel: every
+To take back links you have handed out, use **Cancel all** under **Shared links** in the web page's **Settings**: every
 presigned link made until then stops working, even if it has not expired. Your apps and tools keep
 working, and links made afterwards work as usual.
 
@@ -549,7 +549,7 @@ allow it), and [rclone](https://rclone.org), which talks to Relay Box over S3.
 
 By default Relay Box encrypts every file before it goes to Telegram: in the channel each piece is an
 unreadable `chunk.bin`, and only Relay Box, with your `ENCRYPTION_KEY`, can read it. Change it with the
-**Encrypt new files** switch on the web page (it applies to the next upload, no restart), the installers'
+**Encrypt new files** switch in the web page's **Settings** (it applies to the next upload, no restart), the installers'
 question, or `ENCRYPT_FILES` in `.env` (then restart Relay Box). The latest change wins: the switch's value
 lasts across restarts until `ENCRYPT_FILES` is changed to something else. Turning it off on the web page
 asks for your password again, so a browser someone left signed in cannot quietly do it; wrong guesses count
@@ -599,7 +599,7 @@ files are gone.
   - It runs at the time you chose when installing, in that machine's time zone. If the machine was off,
     it runs about a minute after Relay Box starts again. The log shows each one
     (`Backup sent to [BACKUP] …`); a failed one is logged and tried again the next day.
-  - The web page shows when the last one ran (or why it failed), and **Back up now** sends one at once,
+  - **Settings** on the web page shows when the last one ran (or why it failed), and **Back up now** sends one at once,
     for example before an update.
   - Change it in `.env`, then restart Relay Box:
 

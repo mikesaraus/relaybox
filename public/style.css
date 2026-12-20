@@ -16,7 +16,12 @@
   --danger: light-dark(#b42318, #f2786d);
   --danger-tint: light-dark(#fdecea, #3a1d1b);
   --success: light-dark(#12733f, #5ccf8f);
+  --success-tint: light-dark(#e7f5ec, #14291e);
+  --warn: light-dark(#94590a, #f2b35b);
+  --warn-tint: light-dark(#fdf5e7, #2a2112);
   --focus: light-dark(#1b8cad, #79c9de);
+  --scroll-thumb: light-dark(#c4cbd4, #363f4b);
+  --scroll-thumb-hover: light-dark(#9da6b2, #4f5967);
   --shadow-1: light-dark(rgba(16, 21, 30, .06), rgba(0, 0, 0, .4));
   --shadow-2: light-dark(rgba(16, 21, 30, .18), rgba(0, 0, 0, .6));
   --shadow-pop: 0 1px 2px var(--shadow-1), 0 12px 32px -8px var(--shadow-2);
@@ -34,6 +39,23 @@
 
 
 *, *::before, *::after { box-sizing: border-box; }
+
+/* Scrollbars: thin and in the theme's colours in every browser.
+   The standard properties cover Firefox and Chromium (Chrome, Edge, Opera, Brave, Samsung Internet) 121+,
+   and Safari where it supports scrollbar-color. */
+* { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
+/* Safari without scrollbar-color, and older Chromium: the -webkit- pseudo-elements. scrollbar-width goes
+   back to auto here, since a browser that knows it may skip the -webkit- styling when it is set. */
+@supports not (scrollbar-color: auto) {
+  * { scrollbar-width: auto; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb); border-radius: 10px;
+    border: 3px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+}
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
@@ -122,13 +144,21 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); height: 100%; }
 .sidebar {
   background: var(--paper); border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; gap: 22px; padding: 18px 14px 14px; overflow-y: auto; min-height: 0;
+  display: flex; flex-direction: column; padding: 18px 14px 14px; overflow: hidden; min-height: 0;
 }
-.sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
+/* Only the bucket list scrolls: the sidebar head and foot (Settings, Sign out, theme) stay put however many buckets there are. */
+.buckets { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.buckets .section-head { flex: none; }
+.sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; margin-bottom: 22px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; padding: 0 6px 6px 8px; }
 .sidebar h2 { font-size: 12.5px; font-weight: 620; color: var(--muted); }
 
-.bucket-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+/* The list reaches the sidebar's right edge, so its scrollbar sits there; the padding left over (14px less the
+   scrollbar's width, which app.js measures into --sbw) keeps the right gap equal to the left one. */
+.bucket-list {
+  list-style: none; margin: 0 -14px 0 0; padding: 0 max(2px, calc(14px - var(--sbw, 0px))) 10px 0;
+  display: grid; align-content: start; gap: 1px; overflow-y: auto; min-height: 0;
+}
 .bucket-link {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 10px;
   padding: 7px 8px; border-radius: var(--radius-m); color: var(--ink-2); text-decoration: none;
@@ -141,10 +171,7 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .bucket-size { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .bucket-empty { padding: 6px 8px; color: var(--muted); font-size: 13px; }
 
-.connect { padding: 14px 12px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); display: grid; gap: 8px; }
-.connect h2 { color: var(--ink); font-size: 13px; }
 .connect-help { font-size: 12.5px; color: var(--muted); }
-.connect-action { justify-self: start; margin-left: -10px; }
 .kv { margin: 2px 0 0; display: grid; gap: 7px; }
 .kv > div { display: grid; gap: 2px; }
 .kv dt { font-size: 12px; color: var(--muted); }
@@ -162,12 +189,20 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .kv-select select:hover { border-color: var(--line-strong); }
 .kv-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .kv-select svg { position: absolute; right: 6px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
-.sidebar-foot { margin-top: auto; display: grid; gap: 8px; padding: 0 2px; }
-.vault { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); display: grid; gap: 12px; }
-.vault-row { display: flex; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
-.vault-row[hidden] { display: none; }
-.vault .backup-icon { color: var(--muted); align-self: flex-start; margin-top: 2px; }
-.vault .backup-now { justify-self: start; margin: 4px 0 0 -10px; }
+.sidebar-foot { flex: none; margin-top: auto; display: grid; gap: 8px; padding: 10px 2px 0; border-top: 1px solid var(--line); }
+.side-btn {
+  all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 7px 8px; border-radius: var(--radius-m); color: var(--ink-2); cursor: pointer; font-weight: 520;
+}
+.side-btn > svg { flex: none; width: 17px; height: 17px; color: var(--muted); }
+.side-btn:hover { background: var(--line); color: var(--ink); }
+.side-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.side-btn-label { flex: 1; min-width: 0; }
+.side-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; color: var(--success); white-space: nowrap; }
+.side-hint svg { width: 13px; height: 13px; }
+.side-hint.plain { color: var(--warn); }
+.backup-icon { align-self: flex-start; margin-top: 2px; }
+.vault-icon.backup-icon { color: var(--muted); }
 .switch-help.error { color: var(--danger); }
 .plain-badge {
   display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 1px 6px 1px 4px; vertical-align: 1px;
@@ -176,7 +211,31 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .plain-badge svg { width: 12px; height: 12px; }
 .switch-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .vault-icon { flex: none; width: 16px; height: 16px; color: var(--success); }
-.vault.plain .vault-icon { color: var(--muted); }
+/* Encryption card: calm green when on; a soft amber call-out when off, since uploads are then readable in Telegram. */
+.enc-card {
+  padding: 12px 14px 12px 12px; border-radius: var(--radius-m);
+  border: 1px solid var(--line); background: var(--surface-2);
+  transition: background-color .2s ease, border-color .2s ease;
+}
+.enc-tile {
+  flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px;
+  background: var(--success-tint); color: var(--success); transition: background-color .2s ease, color .2s ease;
+}
+.enc-tile svg { width: 18px; height: 18px; }
+.enc-title { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+.enc-pill {
+  display: inline-flex; align-items: center; padding: 1px 7px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .01em;
+  background: var(--success-tint); color: var(--success);
+}
+.vault.plain .enc-card {
+  background: var(--warn-tint);
+  border-color: color-mix(in oklab, var(--warn) 38%, transparent);
+}
+.vault.plain .enc-tile { background: color-mix(in oklab, var(--warn) 18%, transparent); color: var(--warn); }
+.vault.plain .enc-pill { background: color-mix(in oklab, var(--warn) 18%, transparent); color: var(--warn); }
+.vault.plain .switch-help { color: var(--ink-2); }
+@media (prefers-reduced-motion: reduce) { .enc-card, .enc-tile { transition: none; } }
 .switch-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .switch-title { font-size: 13px; font-weight: 600; color: var(--ink); }
 .switch-help { font-size: 12px; color: var(--muted); }
@@ -372,7 +431,8 @@ input[role="switch"]:disabled { opacity: .6; cursor: progress; }
 .state.error .state-art { background: var(--danger-tint); color: var(--danger); }
 .state h2 { font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
 .state p { color: var(--muted); }
-.state .btn { margin-top: 8px; }
+.state > .btn { margin-top: 8px; }
+.state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
 
 /* ---------- drop overlay ---------- */
 .drop-overlay {
@@ -436,6 +496,17 @@ input[role="switch"]:disabled { opacity: .6; cursor: progress; }
 .dialog-help:empty { display: none; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .dialog[open] { animation: pop .14s ease-out; }
+
+.settings { width: min(500px, calc(100vw - 32px)); max-height: min(88vh, 760px); }
+.settings[open] { display: flex; flex-direction: column; }
+.settings-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 12px 14px 22px; border-bottom: 1px solid var(--line); }
+.settings-head h2:focus { outline: none; } /* it takes the focus on opening, so screen readers start there */
+.settings-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 22px 10px; }
+.settings-section { display: grid; gap: 10px; padding: 16px 0; }
+.settings-section + .settings-section { border-top: 1px solid var(--line); }
+.settings-heading { margin: 0; font-size: 12.5px; font-weight: 620; color: var(--muted); }
+.setting-row { display: flex; align-items: center; gap: 10px; }
+.setting-row > .btn { flex: none; }
 @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.985); } }
 
 .preview { width: min(1080px, calc(100vw - 32px)); height: min(86vh, 860px); }
@@ -457,6 +528,8 @@ input[role="switch"]:disabled { opacity: .6; cursor: progress; }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 30; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+/* undo the browser's popover box: the toast area is only a positioned, see-through stack */
+.toasts[popover] { inset: auto auto 22px 50%; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible; width: max-content; max-width: calc(100vw - 24px); }
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 9px; max-width: min(520px, calc(100vw - 32px));
   padding: 10px 14px; border-radius: var(--radius-m); background: var(--ink); color: var(--paper);

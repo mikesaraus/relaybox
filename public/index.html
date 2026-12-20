@@ -42,6 +42,7 @@
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 20h6m-3-4v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.2A7.8 7.8 0 0 1 9.8 4.5a7.8 7.8 0 1 0 9.7 9.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="15" cy="7" r="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="17" r="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4.5H7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h7M11 12h9m0 0-3.2-3.2M20 12l-3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-bucket" viewBox="0 0 24 24"><ellipse cx="12" cy="6.5" rx="7.5" ry="2.7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 6.5v11c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7v-11M4.5 12c0 1.5 3.4 2.7 7.5 2.7s7.5-1.2 7.5-2.7" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
   </svg>
@@ -66,7 +67,7 @@
 
   <!-- App -->
   <div id="app-view" class="app" hidden>
-    <aside id="sidebar" class="sidebar" aria-label="Buckets and connection">
+    <aside id="sidebar" class="sidebar" aria-label="Buckets and settings">
       <div class="sidebar-head">
         <div class="brand">
           <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
@@ -87,38 +88,12 @@
         <ul id="bucket-list" class="bucket-list"></ul>
       </nav>
 
-      <section class="connect" aria-labelledby="connect-heading">
-        <h2 id="connect-heading">Connect S3 tools</h2>
-        <p class="connect-help">Point any S3 app at this endpoint with path-style addressing. Relay Box accepts any region, so pick the one your app expects.</p>
-        <dl class="kv">
-          <div><dt>Endpoint</dt><dd><code id="s3-endpoint"></code><button class="icon-btn small copy" type="button" data-copy="s3-endpoint" aria-label="Copy endpoint"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
-          <div><dt><label for="s3-region">Region</label></dt><dd><span class="kv-select"><select id="s3-region"><optgroup label="North America"><option value="us-east-1" selected>us-east-1</option><option value="us-east-2">us-east-2</option><option value="us-west-1">us-west-1</option><option value="us-west-2">us-west-2</option><option value="ca-central-1">ca-central-1</option><option value="ca-west-1">ca-west-1</option><option value="mx-central-1">mx-central-1</option></optgroup><optgroup label="South America"><option value="sa-east-1">sa-east-1</option></optgroup><optgroup label="Europe"><option value="eu-west-1">eu-west-1</option><option value="eu-west-2">eu-west-2</option><option value="eu-west-3">eu-west-3</option><option value="eu-central-1">eu-central-1</option><option value="eu-central-2">eu-central-2</option><option value="eu-north-1">eu-north-1</option><option value="eu-south-1">eu-south-1</option><option value="eu-south-2">eu-south-2</option></optgroup><optgroup label="Asia Pacific"><option value="ap-east-1">ap-east-1</option><option value="ap-south-1">ap-south-1</option><option value="ap-south-2">ap-south-2</option><option value="ap-southeast-1">ap-southeast-1</option><option value="ap-southeast-2">ap-southeast-2</option><option value="ap-southeast-3">ap-southeast-3</option><option value="ap-southeast-4">ap-southeast-4</option><option value="ap-southeast-5">ap-southeast-5</option><option value="ap-southeast-7">ap-southeast-7</option><option value="ap-northeast-1">ap-northeast-1</option><option value="ap-northeast-2">ap-northeast-2</option><option value="ap-northeast-3">ap-northeast-3</option></optgroup><optgroup label="Middle East & Africa"><option value="me-south-1">me-south-1</option><option value="me-central-1">me-central-1</option><option value="il-central-1">il-central-1</option><option value="af-south-1">af-south-1</option></optgroup></select><svg aria-hidden="true"><use href="#i-chevron-down"/></svg></span><button class="icon-btn small copy" type="button" data-copy="s3-region" aria-label="Copy region"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
-          <div><dt>Access key</dt><dd><code id="s3-key"></code><button class="icon-btn small copy" type="button" data-copy="s3-key" aria-label="Copy access key"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
-        </dl>
-        <p class="connect-help">Shared a download or upload link you want to take back?</p>
-        <button class="btn btn-ghost btn-sm connect-action" id="cancel-links" type="button">Cancel all shared links</button>
-      </section>
-
-      <section class="vault" id="vault" aria-label="Encryption and backup">
-        <label class="switch-row" for="encrypt-switch">
-          <svg class="vault-icon" aria-hidden="true"><use id="vault-icon" href="#i-lock"/></svg>
-          <span class="switch-text">
-            <span class="switch-title">Encrypt new files</span>
-            <span class="switch-help" id="encrypt-help">Only Relay Box can read them in Telegram.</span>
-          </span>
-          <input type="checkbox" role="switch" id="encrypt-switch" aria-describedby="encrypt-help" checked>
-        </label>
-        <div class="vault-row" id="backup-row" hidden>
-          <svg class="vault-icon backup-icon" aria-hidden="true"><use href="#i-upload"/></svg>
-          <span class="switch-text">
-            <span class="switch-title">Telegram backup</span>
-            <span class="switch-help" id="backup-help" aria-live="polite"></span>
-            <button class="btn btn-ghost btn-sm backup-now" id="backup-now" type="button">Back up now</button>
-          </span>
-        </div>
-      </section>
-
       <div class="sidebar-foot">
+        <button class="side-btn" id="open-settings" type="button" aria-haspopup="dialog">
+          <svg aria-hidden="true"><use href="#i-sliders"/></svg>
+          <span class="side-btn-label">Settings</span>
+          <span class="side-hint" id="settings-hint"><svg aria-hidden="true"><use id="vault-hint-icon" href="#i-lock"/></svg><span id="vault-hint">Encrypted</span></span>
+        </button>
         <div class="foot-row">
           <button class="btn btn-ghost btn-sm" id="logout" type="button"><svg aria-hidden="true"><use href="#i-logout"/></svg>Sign out</button>
           <div class="theme-picker" id="theme-picker" role="radiogroup" aria-label="Theme">
@@ -208,6 +183,56 @@
     </form>
   </dialog>
 
+  <dialog id="settings-dialog" class="dialog settings" aria-labelledby="settings-title">
+    <header class="settings-head">
+      <h2 id="settings-title" class="dialog-title" tabindex="-1" autofocus>Settings</h2>
+      <button class="icon-btn" id="settings-close" type="button" aria-label="Close settings"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="settings-body">
+      <section class="settings-section vault" id="vault" aria-labelledby="encryption-heading">
+        <h3 id="encryption-heading" class="settings-heading">Encryption</h3>
+        <label class="switch-row enc-card" for="encrypt-switch">
+          <span class="enc-tile" aria-hidden="true"><svg><use id="vault-icon" href="#i-lock"/></svg></span>
+          <span class="switch-text">
+            <span class="switch-title enc-title">Encrypt new files <span class="enc-pill" id="enc-pill" aria-hidden="true">Encrypted</span></span>
+            <span class="switch-help" id="encrypt-help">Only Relay Box can read new uploads in Telegram.</span>
+          </span>
+          <input type="checkbox" role="switch" id="encrypt-switch" aria-describedby="encrypt-help" checked>
+        </label>
+      </section>
+
+      <section class="settings-section" id="backup-row" aria-labelledby="backup-heading" hidden>
+        <h3 id="backup-heading" class="settings-heading">Backup</h3>
+        <div class="setting-row">
+          <svg class="vault-icon backup-icon" aria-hidden="true"><use href="#i-upload"/></svg>
+          <span class="switch-text">
+            <span class="switch-title">Telegram backup</span>
+            <span class="switch-help" id="backup-help" aria-live="polite"></span>
+          </span>
+          <button class="btn btn-secondary btn-sm" id="backup-now" type="button">Back up now</button>
+        </div>
+      </section>
+
+      <section class="settings-section connect" aria-labelledby="connect-heading">
+        <h3 id="connect-heading" class="settings-heading">Connect S3 tools</h3>
+        <p class="connect-help">Point any S3 app at this endpoint with path-style addressing. Relay Box accepts any region, so pick the one your app expects.</p>
+          <dl class="kv">
+            <div><dt>Endpoint</dt><dd><code id="s3-endpoint"></code><button class="icon-btn small copy" type="button" data-copy="s3-endpoint" aria-label="Copy endpoint"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+            <div><dt><label for="s3-region">Region</label></dt><dd><span class="kv-select"><select id="s3-region"><optgroup label="North America"><option value="us-east-1" selected>us-east-1</option><option value="us-east-2">us-east-2</option><option value="us-west-1">us-west-1</option><option value="us-west-2">us-west-2</option><option value="ca-central-1">ca-central-1</option><option value="ca-west-1">ca-west-1</option><option value="mx-central-1">mx-central-1</option></optgroup><optgroup label="South America"><option value="sa-east-1">sa-east-1</option></optgroup><optgroup label="Europe"><option value="eu-west-1">eu-west-1</option><option value="eu-west-2">eu-west-2</option><option value="eu-west-3">eu-west-3</option><option value="eu-central-1">eu-central-1</option><option value="eu-central-2">eu-central-2</option><option value="eu-north-1">eu-north-1</option><option value="eu-south-1">eu-south-1</option><option value="eu-south-2">eu-south-2</option></optgroup><optgroup label="Asia Pacific"><option value="ap-east-1">ap-east-1</option><option value="ap-south-1">ap-south-1</option><option value="ap-south-2">ap-south-2</option><option value="ap-southeast-1">ap-southeast-1</option><option value="ap-southeast-2">ap-southeast-2</option><option value="ap-southeast-3">ap-southeast-3</option><option value="ap-southeast-4">ap-southeast-4</option><option value="ap-southeast-5">ap-southeast-5</option><option value="ap-southeast-7">ap-southeast-7</option><option value="ap-northeast-1">ap-northeast-1</option><option value="ap-northeast-2">ap-northeast-2</option><option value="ap-northeast-3">ap-northeast-3</option></optgroup><optgroup label="Middle East & Africa"><option value="me-south-1">me-south-1</option><option value="me-central-1">me-central-1</option><option value="il-central-1">il-central-1</option><option value="af-south-1">af-south-1</option></optgroup></select><svg aria-hidden="true"><use href="#i-chevron-down"/></svg></span><button class="icon-btn small copy" type="button" data-copy="s3-region" aria-label="Copy region"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+            <div><dt>Access key</dt><dd><code id="s3-key"></code><button class="icon-btn small copy" type="button" data-copy="s3-key" aria-label="Copy access key"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+          </dl>
+      </section>
+
+      <section class="settings-section" aria-labelledby="links-heading">
+        <h3 id="links-heading" class="settings-heading">Shared links</h3>
+        <div class="setting-row">
+          <span class="switch-help">Shared a download or upload link you want to take back?</span>
+          <button class="btn btn-secondary btn-sm" id="cancel-links" type="button">Cancel all</button>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
   <dialog id="reauth-dialog" class="dialog" aria-labelledby="reauth-title">
     <form id="reauth-form">
       <h2 id="reauth-title" class="dialog-title">Stop encrypting new files?</h2>
@@ -257,12 +282,12 @@
         <h2 id="preview-title" class="preview-title"></h2>
         <p id="preview-sub" class="preview-sub"></p>
       </div>
-      <a class="btn btn-secondary btn-sm" id="preview-download" download><svg aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+      <a class="btn btn-secondary btn-sm" id="preview-download" download aria-label="Download"><svg aria-hidden="true"><use href="#i-download"/></svg><span class="label-text">Download</span></a>
       <button class="icon-btn" id="preview-close" type="button" aria-label="Close preview"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
     </header>
     <div id="preview-body" class="preview-body"></div>
   </dialog>
 
-  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite" popover="manual"></div>
 </body>
 </html>

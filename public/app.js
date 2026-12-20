@@ -120,8 +120,19 @@ function hrefFor(bucket, prefix = '') {
 const go = (bucket, prefix) => { location.hash = hrefFor(bucket, prefix); };
 
 // ---------- toasts ----------
+// Toasts live in the top layer (a manual popover), raised again for each one, so a message is not hidden
+// behind an open dialog such as Settings. Without popover support they stay an ordinary fixed layer.
+function raiseToasts() {
+  const box = $('#toasts');
+  if (typeof box.showPopover !== 'function') return;
+  if (box.matches(':popover-open')) box.hidePopover();
+  box.showPopover();
+}
+raiseToasts();
+
 function toast(message, kind = 'ok') {
   const t = h('div', { class: `toast ${kind === 'error' ? 'error' : ''}` }, icon(kind === 'error' ? 'alert' : 'check'), h('span', {}, message));
+  raiseToasts();
   $('#toasts').append(t);
   setTimeout(() => t.remove(), kind === 'error' ? 6500 : 3200);
 }
@@ -274,14 +285,43 @@ $('#logout').addEventListener('click', async () => {
   showLogin();
 });
 
+// ---------- bucket list scrollbar ----------
+// A classic scrollbar takes room; overlay ones (phones, most Macs) take none. Measure it, so the CSS can keep the
+// gap right of a bucket equal to the one on its left either way.
+{
+  const list = $('#bucket-list');
+  const fit = () => list.style.setProperty('--sbw', `${list.offsetWidth - list.clientWidth}px`);
+  new ResizeObserver(fit).observe(list);
+}
+
+// ---------- settings ----------
+$('#open-settings').addEventListener('click', () => {
+  setSidebar(false); // on a phone the menu gets out of the way
+  $('#settings-dialog').showModal();
+});
+$('#settings-close').addEventListener('click', () => $('#settings-dialog').close());
+$('#settings-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+
 // ---------- file encryption switch ----------
+// What the empty-folder screen says about uploads, kept in step with the switch.
+let encryptOn = true;
+const encNote = () => (encryptOn
+  ? 'Everything is encrypted before it is sent to Telegram.'
+  : 'Encryption is off, so files go to Telegram as they are.');
+
 function showEncryption(on) {
+  encryptOn = on;
+  for (const el of document.querySelectorAll('.enc-note')) el.textContent = encNote();
   $('#encrypt-switch').checked = on;
   $('#vault').classList.toggle('plain', !on);
   $('#vault-icon').setAttribute('href', on ? '#i-lock' : '#i-unlock');
+  $('#vault-hint-icon').setAttribute('href', on ? '#i-lock' : '#i-unlock');
+  $('#vault-hint').textContent = on ? 'Encrypted' : 'Not encrypted';
+  $('#settings-hint').classList.toggle('plain', !on);
+  $('#enc-pill').textContent = on ? 'Encrypted' : 'Not encrypted';
   $('#encrypt-help').textContent = on
-    ? 'Only Relay Box can read them in Telegram.'
-    : 'Off: Telegram can open and read them.';
+    ? 'Only Relay Box can read new uploads in Telegram.'
+    : 'New uploads are readable in Telegram. Turn on to keep them private.';
 }
 
 $('#encrypt-switch').addEventListener('change', async (e) => {
@@ -687,8 +727,8 @@ function drawContent() {
     content.replaceChildren(stateBlock({
       art: 'upload',
       title: atRoot ? 'This bucket is empty' : 'This folder is empty',
-      text: 'Drop files anywhere here, or use Upload. Everything is encrypted before it is sent to Telegram.',
-      action: h('div', { class: 'toolbar-actions' },
+      text: h('span', {}, 'Drop files anywhere here, or use Upload. ', h('span', { class: 'enc-note' }, encNote())),
+      action: h('div', { class: 'state-actions' },
         h('button', { class: 'btn btn-primary', type: 'button', onclick: () => $('#file-input').click() }, icon('upload'), 'Upload files'),
         atRoot ? h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => deleteBucket(state.bucket) }, icon('trash'), 'Delete bucket') : null),
     }));
