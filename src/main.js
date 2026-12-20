@@ -40,18 +40,6 @@ try {
 }
 
 const storage = new Storage({ db, backend, masterKey: config.encryptionKey, tmpDir, chunkSize: config.chunkSize, encrypt: config.encryptFiles });
-const server = createServer({ config, storage });
-server.listen(config.port, config.host, () => {
-  const url = `http://${config.host.includes(':') ? `[${config.host}]` : config.host}:${config.port}`;
-  console.log(`Relay Box is running.\n  Web:          ${url}\n  S3 endpoint:  ${url}  (path-style, region us-east-1)`);
-  const how = storage.encrypt === config.encryptFiles ? '' : ' (set by the switch on the web page)';
-  console.log(storage.encrypt
-    ? `  Files:        encrypted before they go to Telegram${how}`
-    : `  Files:        NOT encrypted: new files go to Telegram as they are, readable there${how}`);
-  if (config.tgBackup.enabled) {
-    console.log(`  Backups:      the file index goes to the Telegram channel "[BACKUP] ${config.channelTitle}" daily at ${config.tgBackup.time}`);
-  }
-});
 
 // Daily backup of the file index to Telegram, on this server's own Telegram connection. A missed one
 // (the machine was off) runs a minute after the next start.
@@ -64,6 +52,19 @@ const backups = config.tgBackup.enabled
     }),
   }).start()
   : null;
+
+const server = createServer({ config, storage, backup: backups });
+server.listen(config.port, config.host, () => {
+  const url = `http://${config.host.includes(':') ? `[${config.host}]` : config.host}:${config.port}`;
+  console.log(`Relay Box is running.\n  Web:          ${url}\n  S3 endpoint:  ${url}  (path-style, region us-east-1)`);
+  const how = storage.encrypt === config.encryptFiles ? '' : ' (set by the switch on the web page)';
+  console.log(storage.encrypt
+    ? `  Files:        encrypted before they go to Telegram${how}`
+    : `  Files:        NOT encrypted: new files go to Telegram as they are, readable there${how}`);
+  if (config.tgBackup.enabled) {
+    console.log(`  Backups:      the file index goes to the Telegram channel "[BACKUP] ${config.channelTitle}" daily at ${config.tgBackup.time}`);
+  }
+});
 
 async function shutdown() {
   console.log('\nShutting down…');

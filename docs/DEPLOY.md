@@ -551,7 +551,9 @@ By default Relay Box encrypts every file before it goes to Telegram: in the chan
 unreadable `chunk.bin`, and only Relay Box, with your `ENCRYPTION_KEY`, can read it. Change it with the
 **Encrypt new files** switch on the web page (it applies to the next upload, no restart), the installers'
 question, or `ENCRYPT_FILES` in `.env` (then restart Relay Box). The latest change wins: the switch's value
-lasts across restarts until `ENCRYPT_FILES` is changed to something else.
+lasts across restarts until `ENCRYPT_FILES` is changed to something else. Turning it off on the web page
+asks for your password again, so a browser someone left signed in cannot quietly do it; wrong guesses count
+toward the same lockout as the sign-in page.
 
 | `ENCRYPT_FILES` | In Telegram | Speed | Who can read your files |
 |---|---|---|---|
@@ -567,7 +569,7 @@ lasts across restarts until `ENCRYPT_FILES` is changed to something else.
   `~/.aws/config` to avoid it), rclone from 200 MB (`--s3-upload-cutoff 1900M`). The Windows drive sends
   files up to 1.9 GB whole.
 - **Switching applies to new uploads only.** Files already stored stay the way they were, and Relay Box
-  reads both kinds. Turning encryption back on does not hide files that were uploaded while it was off:
+  reads both kinds. The web page marks each file stored without encryption with a **Not encrypted** tag. Turning encryption back on does not hide files that were uploaded while it was off:
   delete those (in Relay Box) if that matters.
 - **Renaming or moving** a file happens only in Relay Box: in Telegram it keeps the name it was uploaded
   under.
@@ -597,6 +599,8 @@ files are gone.
   - It runs at the time you chose when installing, in that machine's time zone. If the machine was off,
     it runs about a minute after Relay Box starts again. The log shows each one
     (`Backup sent to [BACKUP] …`); a failed one is logged and tried again the next day.
+  - The web page shows when the last one ran (or why it failed), and **Back up now** sends one at once,
+    for example before an update.
   - Change it in `.env`, then restart Relay Box:
 
     | Setting | Default | Meaning |

@@ -6,7 +6,7 @@ import { hostAllowed, hostName } from './web/security.js';
 import { createCors } from './s3/cors.js';
 
 /** One HTTP server: SigV4-signed requests go to the S3 API, everything else to the web UI. */
-export function createServer({ config, storage, log = console }) {
+export function createServer({ config, storage, backup = null, log = console }) {
   const cors = createCors(config.corsOrigins);
   const web = createWebState({ config, storage });
   const server = http.createServer(async (req, res) => {
@@ -22,7 +22,7 @@ export function createServer({ config, storage, log = console }) {
         const name = hostName(req.headers.host);
         res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
           .end(`Relay Box does not answer to "${name}". If that is this server's name, add it to ALLOWED_HOSTS in .env and restart Relay Box.\n`);
-      } else await handleWeb(req, res, { config, storage, log, web });
+      } else await handleWeb(req, res, { config, storage, log, web, backup });
     } catch (err) {
       log.error?.('Unhandled request error:', err);
       if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' }).end('Internal error');

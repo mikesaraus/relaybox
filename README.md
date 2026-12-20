@@ -15,7 +15,7 @@ apps work with it unchanged.
   and files go to Telegram as they are, under their own names, so the Telegram app can show photos and
   play videos. Faster, but Telegram can read them too.
 - **Backed up daily:** the index of your files goes to a second Telegram channel, `[BACKUP] <name>`
-  (encrypted, unless file encryption is off).
+  (encrypted, unless file encryption is off). **Back up now** on the web page sends one at any time.
 
 ![The Relay Box web page: buckets in the sidebar, and the folders and files of the photos bucket with their sizes](docs/images/files-light.png)
 

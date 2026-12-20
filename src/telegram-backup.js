@@ -136,21 +136,19 @@ export function lastBackupRun(db) {
 export function createBackupSchedule({ time, run, lastRun, now = () => new Date(), log = console, everyMs = 60_000 }) {
   let running = null;
   let failedAt = null;
+  let lastError = null; // { at, message } of the latest failure, cleared by the next success
   let timer = null;
 
-  async function tick() {
-    if (running) return running;
-    const t = now();
-    const last = lastRun();
-    const since = failedAt && (!last || failedAt > last) ? failedAt : last;
-    if (!isBackupDue(t, time, since)) return undefined;
+  function launch(t) {
     running = (async () => {
       try {
         const r = await run();
+        lastError = null;
         log.info(`Backup sent to ${r.title}: ${r.name}`);
         if (r.pruneError) log.warn(`Could not remove old backups from ${r.title} (${r.pruneError}); trying again next time.`);
       } catch (err) {
         failedAt = t;
+        lastError = { at: t, message: err.message };
         log.error(`Telegram backup failed: ${err.message}. It will be tried again at the next backup time.`);
       } finally {
         running = null;
@@ -159,8 +157,20 @@ export function createBackupSchedule({ time, run, lastRun, now = () => new Date(
     return running;
   }
 
+  async function tick() {
+    if (running) return running;
+    const t = now();
+    const last = lastRun();
+    const since = failedAt && (!last || failedAt > last) ? failedAt : last;
+    if (!isBackupDue(t, time, since)) return undefined;
+    return launch(t);
+  }
+
   return {
     tick,
+    /** Run a backup now (the "Back up now" button); joins one that is already running. */
+    runNow() { return running ?? launch(now()); },
+    status() { return { running: Boolean(running), lastRun: lastRun(), lastError }; },
     start(firstDelayMs = everyMs) {
       timer = setTimeout(function loop() {
         Promise.resolve(tick()).finally(() => { timer = setTimeout(loop, everyMs); timer.unref?.(); });

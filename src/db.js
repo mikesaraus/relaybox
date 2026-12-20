@@ -146,6 +146,13 @@ export class Db {
     return this.q(`SELECT c.id, c.message_id, c.size, c.salt, c.encrypted FROM object_chunks oc JOIN chunks c ON c.id = oc.chunk_id
                    WHERE oc.object_id = ? ORDER BY oc.idx`).all(objectId);
   }
+  /** Keys under `prefix` with at least one piece stored unencrypted (readable in Telegram). */
+  plainKeys(bucket, prefix = '') {
+    return this.q(`SELECT o.key FROM objects o WHERE o.bucket = ? AND substr(o.key, 1, ?) = ?
+                   AND EXISTS (SELECT 1 FROM object_chunks oc JOIN chunks c ON c.id = oc.chunk_id
+                               WHERE oc.object_id = o.id AND c.encrypted = 0)`)
+      .all(bucket, [...prefix].length, prefix).map((r) => r.key);
+  }
   insertChunk({ messageId, size, salt, encrypted = true }) {
     return Number(this.q('INSERT INTO chunks (message_id, size, salt, encrypted) VALUES (?, ?, ?, ?)')
       .run(messageId, size, salt, encrypted ? 1 : 0).lastInsertRowid);

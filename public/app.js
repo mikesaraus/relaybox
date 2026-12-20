@@ -267,7 +267,7 @@ $('#logout').addEventListener('click', async () => {
   const choice = await confirmDialog({
     title: 'Sign out?',
     text: 'Sign out of this browser only, or of every browser and device that is signed in to Relay Box.',
-    ok: 'Sign out', alt: 'Everywhere',
+    ok: 'Sign out', alt: 'Everywhere', calm: true,
   });
   if (!choice) return;
   await api(choice === 'alt' ? '/api/logout?everywhere=1' : '/api/logout', { method: 'POST' }).catch(() => {});
@@ -278,6 +278,7 @@ $('#logout').addEventListener('click', async () => {
 function showEncryption(on) {
   $('#encrypt-switch').checked = on;
   $('#vault').classList.toggle('plain', !on);
+  $('#vault-icon').setAttribute('href', on ? '#i-lock' : '#i-unlock');
   $('#encrypt-help').textContent = on
     ? 'Only Relay Box can read them in Telegram.'
     : 'Off: Telegram can open and read them.';
@@ -287,32 +288,114 @@ $('#encrypt-switch').addEventListener('change', async (e) => {
   const sw = e.currentTarget;
   const want = sw.checked;
   sw.checked = !want; // nothing changes until it is confirmed and saved
-  const ok = await confirmDialog(want
-    ? {
-      title: 'Encrypt new files?',
-      text: 'New uploads and the daily backup are encrypted again, so only Relay Box can read them. '
-        + 'Files uploaded while encryption was off stay readable in Telegram: delete them if that matters.',
-      ok: 'Encrypt new files',
-      calm: true,
-    }
-    : {
-      title: 'Stop encrypting new files?',
-      text: 'New uploads go to Telegram as they are: you can open them in the Telegram app, but Telegram, and anyone '
-        + 'who gets into this Telegram account, can read them. The daily backup is not encrypted either. '
-        + 'Files already stored stay as they are.',
-      ok: 'Stop encrypting',
-    });
+  if (!want) {
+    // Turning it off takes the password again (the server checks it): a browser left signed in is not enough.
+    const r = await stopEncryptionDialog();
+    if (!r) return;
+    showEncryption(r.encryptFiles);
+    toast('New files are no longer encrypted.');
+    return;
+  }
+  const ok = await confirmDialog({
+    title: 'Encrypt new files?',
+    text: 'New uploads and the daily backup are encrypted again, so only Relay Box can read them. '
+      + 'Files uploaded while encryption was off stay readable in Telegram (they are marked “Not encrypted”): '
+      + 'delete them if that matters.',
+    ok: 'Encrypt new files',
+    calm: true,
+  });
   if (ok !== true) return;
   sw.disabled = true;
   try {
-    const r = await api('/api/settings/encryption', { method: 'POST', body: { encrypt: want } });
+    const r = await api('/api/settings/encryption', { method: 'POST', body: { encrypt: true } });
     showEncryption(r.encryptFiles);
-    toast(r.encryptFiles ? 'New files are encrypted.' : 'New files are no longer encrypted.');
+    toast('New files are encrypted.');
   } catch (ex) {
     toast(ex.message, 'error');
   } finally {
     sw.disabled = false;
   }
+});
+
+// Asks for the password and turns encryption off; resolves the server's answer, or null when cancelled.
+function stopEncryptionDialog() {
+  const dlg = $('#reauth-dialog');
+  const form = $('#reauth-form');
+  const input = $('#reauth-password');
+  const err = $('#reauth-error');
+  const btn = $('#reauth-ok');
+  input.value = '';
+  err.textContent = '';
+  return new Promise((resolve) => {
+    let result = null;
+    const submit = async (e) => {
+      e.preventDefault();
+      if (!input.value) { err.textContent = 'Enter your password.'; input.focus(); return; }
+      btn.disabled = true;
+      err.textContent = '';
+      try {
+        result = await api('/api/settings/encryption', { method: 'POST', body: { encrypt: false, password: input.value } });
+        dlg.close();
+      } catch (ex) {
+        if (ex.status === 401) { dlg.close(); return; } // signed out meanwhile: the sign-in page is showing
+        err.textContent = ex.message;
+        input.select();
+      } finally {
+        btn.disabled = false;
+      }
+    };
+    form.addEventListener('submit', submit);
+    dlg.addEventListener('close', () => {
+      form.removeEventListener('submit', submit);
+      input.value = '';
+      resolve(result);
+    }, { once: true });
+    dlg.showModal();
+    input.focus();
+  });
+}
+$('#reauth-cancel').addEventListener('click', () => $('#reauth-dialog').close());
+
+// ---------- daily Telegram backup ----------
+let backupPoll = null;
+function showBackup(b) {
+  const row = $('#backup-row');
+  row.hidden = false;
+  const help = $('#backup-help');
+  const btn = $('#backup-now');
+  help.classList.remove('error');
+  btn.hidden = !b.enabled;
+  btn.disabled = Boolean(b.running);
+  if (!b.enabled) help.textContent = 'Off (TG_BACKUP in .env).';
+  else if (b.running) help.textContent = 'Backing up…';
+  else if (b.lastError && (!b.lastRun || new Date(b.lastError.at) > new Date(b.lastRun))) {
+    help.textContent = `Last try failed: ${b.lastError.message}`;
+    help.classList.add('error');
+  } else if (b.lastRun) help.textContent = `Last: ${fmtDate(b.lastRun)}`;
+  else help.textContent = `Daily at ${b.time}. None yet.`;
+}
+
+async function loadBackup() {
+  try { showBackup(await api('/api/backup')); } catch { /* the rest of the page works without it */ }
+}
+
+$('#backup-now').addEventListener('click', async () => {
+  try {
+    showBackup(await api('/api/backup', { method: 'POST' }));
+  } catch (ex) {
+    toast(ex.message, 'error');
+    return;
+  }
+  clearInterval(backupPoll);
+  backupPoll = setInterval(async () => {
+    let b;
+    try { b = await api('/api/backup'); } catch { clearInterval(backupPoll); return; }
+    showBackup(b);
+    if (b.running) return;
+    clearInterval(backupPoll);
+    const failed = b.lastError && (!b.lastRun || new Date(b.lastError.at) > new Date(b.lastRun));
+    toast(failed ? `Backup failed: ${b.lastError.message}` : 'Backup sent to Telegram.', failed ? 'error' : undefined);
+  }, 2000);
 });
 
 $('#cancel-links').addEventListener('click', async () => {
@@ -700,7 +783,9 @@ function fileRow(f, index) {
     checkCell(index, `Select ${f.name}`),
     h('td', {}, h('div', { class: 'name-cell' }, fileIcon(kind),
       h('div', { class: 'name-stack' },
-        h('button', { class: 'name-link', type: 'button', title: f.name, onclick: () => openPreview(f) }, f.name),
+        h('div', { class: 'name-line' },
+          h('button', { class: 'name-link', type: 'button', title: f.name, onclick: () => openPreview(f) }, f.name),
+          f.plain ? h('span', { class: 'plain-badge', title: 'Stored without encryption: readable in Telegram' }, icon('unlock'), h('span', {}, 'Not encrypted')) : null),
         locationLink(f.dir),
         h('span', { class: 'name-sub', 'aria-hidden': 'true' }, `${fmtSize(f.size)}, ${fmtDate(f.lastModified)}`)))),
     h('td', { class: 'col-size num' }, fmtSize(f.size)),
@@ -1455,6 +1540,7 @@ async function startApp() {
     const info = await api('/api/info');
     $('#s3-key').textContent = info.accessKey;
     showEncryption(info.encryptFiles !== false);
+    loadBackup();
     if (info.version) {
       const v = $('#app-version');
       v.textContent = `v${info.version}`;

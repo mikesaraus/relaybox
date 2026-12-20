@@ -30,6 +30,11 @@ export class Storage {
     this.log = log;
   }
 
+  /** The keys under `prefix` stored (at least partly) without encryption, as a Set. */
+  plainKeys(bucket, prefix = '') {
+    return new Set(this.db.plainKeys(bucket, prefix));
+  }
+
   /** Switch encryption of new uploads (and of the daily backup) on or off, from the web page. */
   setEncrypt(on) {
     this.encrypt = Boolean(on);

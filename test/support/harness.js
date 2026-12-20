@@ -43,7 +43,7 @@ export async function startServer(opts = {}) {
     corsOrigins: opts.corsOrigins || [],
     encryptFiles: opts.encrypt !== false,
   };
-  const server = createServer({ config, storage: h.storage, log: { info() {}, warn() {}, error() {} } });
+  const server = createServer({ config, storage: h.storage, backup: opts.backup ?? null, log: { info() {}, warn() {}, error() {} } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}`;
   const close = async () => {

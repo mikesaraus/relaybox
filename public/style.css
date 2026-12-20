@@ -163,7 +163,17 @@ svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .kv-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .kv-select svg { position: absolute; right: 6px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .sidebar-foot { margin-top: auto; display: grid; gap: 8px; padding: 0 2px; }
-.vault { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); }
+.vault { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); display: grid; gap: 12px; }
+.vault-row { display: flex; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.vault-row[hidden] { display: none; }
+.vault .backup-icon { color: var(--muted); align-self: flex-start; margin-top: 2px; }
+.vault .backup-now { justify-self: start; margin: 4px 0 0 -10px; }
+.switch-help.error { color: var(--danger); }
+.plain-badge {
+  display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 1px 6px 1px 4px; vertical-align: 1px;
+  border: 1px solid var(--line-strong); border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap;
+}
+.plain-badge svg { width: 12px; height: 12px; }
 .switch-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .vault-icon { flex: none; width: 16px; height: 16px; color: var(--success); }
 .vault.plain .vault-icon { color: var(--muted); }
@@ -275,6 +285,8 @@ input[role="switch"]:disabled { opacity: .6; cursor: progress; }
 .name-link:hover { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px; }
 .name-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .name-stack { display: grid; min-width: 0; }
+.name-line { display: flex; align-items: center; min-width: 0; }
+.name-line .plain-badge { flex: none; }
 .name-path {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; width: fit-content;
   font-size: 12px; color: var(--muted); text-decoration: none; border-radius: 4px;
@@ -482,6 +494,7 @@ input[role="switch"]:disabled { opacity: .6; cursor: progress; }
   .tray { right: 12px; bottom: 12px; }
 }
 @media (max-width: 560px) {
+  .plain-badge span { display: none; }
   .col-size { display: none; }
   .name-sub { display: block; }
   .files td { height: 56px; }

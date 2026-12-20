@@ -46,7 +46,7 @@ function webState(config, storage) {
   return s;
 }
 
-export async function handleWeb(req, res, { config, storage, log = console, web = webState(config, storage) }) {
+export async function handleWeb(req, res, { config, storage, log = console, web = webState(config, storage), backup = null }) {
   const url = new URL(req.url, 'http://local');
   const path = url.pathname;
   for (const [k, v] of Object.entries(hstsHeaders(req, config))) res.setHeader(k, v);
@@ -75,10 +75,28 @@ export async function handleWeb(req, res, { config, storage, log = console, web 
       case 'GET /api/info':
         return json(res, 200, { accessKey: config.s3AccessKey, region: 'us-east-1', linksCancelledBefore: storage.presignedNotBefore(), encryptFiles: storage.encrypt !== false, version: VERSION });
       case 'POST /api/settings/encryption': {
-        const { encrypt } = await readJson(req);
+        const { encrypt, password } = await readJson(req, { max: MAX_LOGIN_JSON });
         if (typeof encrypt !== 'boolean') throw Errors.InvalidArgument('Send {"encrypt": true} or {"encrypt": false}.');
+        // Turning encryption off hands new files to Telegram, so it takes the password again: a browser left
+        // signed in is not enough. Wrong guesses count toward the same throttle as the sign-in page.
+        if (!encrypt && storage.encrypt) {
+          const client = clientAddress(req);
+          const wait = throttle.wait(client);
+          if (wait > 0) tooManyAttempts(res, wait);
+          if (typeof password !== 'string' || !sessions.checkPassword(password)) {
+            if (typeof password === 'string' && password) { throttle.failed(client); await sleep(400); }
+            return json(res, 403, { error: 'WrongPassword', message: password ? 'That password is not right.' : 'Enter your password to turn encryption off.' });
+          }
+          throttle.succeeded(client);
+        }
         return json(res, 200, { encryptFiles: storage.setEncrypt(encrypt) });
       }
+      case 'GET /api/backup':
+        return json(res, 200, backupStatus(config, backup));
+      case 'POST /api/backup':
+        if (!backup) return json(res, 409, { error: 'BackupOff', message: 'The daily Telegram backup is off (TG_BACKUP in .env).' });
+        backup.runNow();
+        return json(res, 202, backupStatus(config, backup));
       case 'POST /api/links/cancel':
         return json(res, 200, { cancelledBefore: storage.cancelPresignedLinks() });
       case 'GET /api/buckets':
@@ -147,15 +165,17 @@ export async function handleWeb(req, res, { config, storage, log = console, web 
   }
 }
 
+function tooManyAttempts(res, wait) {
+  const minutes = Math.ceil(wait / 60_000);
+  res.setHeader('Retry-After', String(Math.ceil(wait / 1000)));
+  throw Errors.TooManyAttempts(`Too many wrong passwords. Try again in ${minutes === 1 ? 'a minute' : `${minutes} minutes`}.`);
+}
+
 async function handleLogin(req, res, { config, sessions, throttle, log }) {
   const client = clientAddress(req);
   const wait = throttle.wait(client);
-  if (wait > 0) {
-    // Not read: the request is refused whatever it says. The server closes the connection after answering.
-    const minutes = Math.ceil(wait / 60_000);
-    res.setHeader('Retry-After', String(Math.ceil(wait / 1000)));
-    throw Errors.TooManyAttempts(`Too many wrong passwords. Try again in ${minutes === 1 ? 'a minute' : `${minutes} minutes`}.`);
-  }
+  // Not read: the request is refused whatever it says. The server closes the connection after answering.
+  if (wait > 0) tooManyAttempts(res, wait);
   const { password } = await readJson(req, { max: MAX_LOGIN_JSON, timeoutMs: LOGIN_BODY_MS });
   if (config.webPasswordTooShort) {
     log.warn?.(`Web sign-in refused: WEB_PASSWORD is shorter than ${MIN_WEB_PASSWORD} characters.`);
@@ -174,12 +194,24 @@ async function handleLogin(req, res, { config, sessions, throttle, log }) {
   res.writeHead(204, { 'Set-Cookie': sessionCookie(sessions.create(), req, config) }).end();
 }
 
+/** What the web page shows about the daily Telegram backup. */
+function backupStatus(config, backup) {
+  if (!backup) return { enabled: false };
+  const s = backup.status();
+  return {
+    enabled: true, time: config.tgBackup?.time ?? null, running: s.running,
+    lastRun: s.lastRun ? s.lastRun.toISOString() : null,
+    lastError: s.lastError ? { at: s.lastError.at.toISOString(), message: s.lastError.message } : null,
+  };
+}
+
 // One pass over everything under `prefix`: direct files are listed, deeper keys roll up into their
 // top-level folder's totals (size and file count of everything inside it, and its latest change).
-// This reads only the local database, never Telegram.
+// This reads only the local database, never Telegram. plain marks files stored without encryption.
 function listFolder(storage, bucket, prefix) {
   const folders = new Map();
   const files = [];
+  const plain = storage.plainKeys(bucket, prefix);
   let after = '';
   for (;;) {
     const r = storage.listObjects(bucket, { prefix, after, maxKeys: 1000 });
@@ -190,6 +222,7 @@ function listFolder(storage, bucket, prefix) {
       if (slash < 0) {
         files.push({
           key: o.key, name: rest, size: o.size, lastModified: o.lastModified, contentType: o.contentType, etag: o.etag,
+          ...(plain.has(o.key) ? { plain: true } : {}),
         });
         continue;
       }
@@ -229,6 +262,7 @@ function searchFolder(storage, bucket, prefix, query, limit) {
   const folders = [];
   const files = [];
   const seenFolders = new Set();
+  const plain = storage.plainKeys(bucket, prefix);
   let truncated = false;
   const add = (list, item) => {
     if (folders.length + files.length >= max) { truncated = true; return false; }
@@ -253,6 +287,7 @@ function searchFolder(storage, bucket, prefix, query, limit) {
       const dir = parts.length ? parts.join('/') + '/' : '';
       const file = {
         key: o.key, name: fileName, dir, size: o.size, lastModified: o.lastModified, contentType: o.contentType, etag: o.etag,
+        ...(plain.has(o.key) ? { plain: true } : {}),
       };
       if (!add(files, file)) break scan;
     }
